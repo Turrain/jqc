@@ -181,13 +181,13 @@ export function derived<T, Sources extends ReadableStore<any>[]>(
     get signal() {
       return _computed as unknown as Signal<T>;
     },
-    subscribe(fn: Subscriber<T>): Unsubscribe {
-      fn(_computed.peek()); // immediate call with current value
+    subscribe(sub: Subscriber<T>): Unsubscribe {
+      let active = true;
       const dispose = effect(() => {
         const val = _computed.value;
-        fn(val);
+        if (active) sub(val);
       });
-      return () => dispose();
+      return () => { active = false; dispose(); };
     },
   };
 }
