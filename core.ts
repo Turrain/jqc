@@ -848,6 +848,8 @@ export interface TemplateComponentOptions<S extends object> {
   render: (state: Readonly<S>, ctx: ComponentContext<S>) => string;
   /** Optional middleware */
   middleware?: Middleware<S>[];
+  /** Reactive props definition */
+  props?: Record<string, PropDef>;
 }
 
 /**
@@ -879,6 +881,11 @@ export function defineTemplate<S extends object>(
       const initialState = { ...options.defaultState(), ...initialProps } as S;
 
       ctx._initTemplateMode(initialState, options.render);
+
+      // Initialize reactive props
+      if (options.props) {
+        ctx._initProps(options.props, initialProps as Record<string, any>);
+      }
 
       if (options.middleware?.length) {
         ctx._setMiddlewares(options.middleware);
@@ -925,6 +932,8 @@ export interface HeadlessOptions<S extends object, Slots extends Record<string, 
   /** Assemble rendered slots into final HTML */
   template: (rendered: { [K in keyof Slots]: string }, state: Readonly<S>) => string;
   middleware?: Middleware<S>[];
+  /** Reactive props definition */
+  props?: Record<string, PropDef>;
 }
 
 export interface HeadlessDefinition<S extends object, Slots extends Record<string, any>> {
@@ -963,6 +972,7 @@ export function defineHeadless<S extends object, Slots extends Record<string, an
         setup: options.setup,
         render: buildRender(slotFns),
         middleware: options.middleware,
+        props: options.props,
       }).mount($root, initialProps);
     },
 
@@ -1022,6 +1032,7 @@ function createStyled<S extends object, Slots extends Record<string, any>>(
           return headless.template(rendered, state);
         },
         middleware: [...(headless.middleware ?? []), ...(config.middleware ?? [])],
+        props: headless.props,
       }).mount($root, initialProps);
     },
   };
