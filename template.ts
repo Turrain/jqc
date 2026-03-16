@@ -68,6 +68,7 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): strin
 
 let _cssCounter = 0;
 const _injectedCSS = new Set<string>();
+const _sheetMap = new Map<string, CSSStyleSheet>();
 
 export interface ScopedStyle {
   /** The scoped class name to add to your root element */
@@ -136,11 +137,31 @@ export function css(strings: TemplateStringsArray, ...values: unknown[]): Scoped
 
     inject() {
       if (_injectedCSS.has(id)) return;
-      $('head').append(`<style data-jqc-css="${id}">${scopedCSS}</style>`);
       _injectedCSS.add(id);
+
+      // Prefer adoptable stylesheets (shared, no DOM clutter)
+      if ('adoptedStyleSheets' in document && typeof CSSStyleSheet === 'function') {
+        try {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(scopedCSS);
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+          _sheetMap.set(id, sheet);
+          return;
+        } catch {
+          // Fall through to <style> tag fallback
+        }
+      }
+      // Fallback for older browsers
+      $('head').append(`<style data-jqc-css="${id}">${scopedCSS}</style>`);
     },
 
     remove() {
+      // Remove adoptable stylesheet if used
+      const sheet = _sheetMap.get(id);
+      if (sheet) {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+        _sheetMap.delete(id);
+      }
       $(`style[data-jqc-css="${id}"]`).remove();
       _injectedCSS.delete(id);
     },
