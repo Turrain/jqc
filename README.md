@@ -39,6 +39,7 @@ re-runs and calls `$('.price').text(newValue)`. That's it.
 │  defineTemplate()                 (React model, re-render)   │
 ├──────────────────────────────────────────────────────────────┤
 │  signal()  computed()  effect()  batch()  watch()  nextTick()│
+│  useEffect  useDebounce  useReducer  useLocalStorage (hooks)│
 ├──────────────────────────────────────────────────────────────┤
 │  resource()                      (async data)                │
 ├──────────────────────────────────────────────────────────────┤
@@ -50,7 +51,8 @@ re-runs and calls `$('.price').text(newValue)`. That's it.
 │  data-show  data-transition  data-teleport                   │
 │  data-on:click.prevent.debounce  (15+ modifiers)             │
 ├──────────────────────────────────────────────────────────────┤
-│  registry.boot()  registry.observe()  hydrate()              │
+│  jqc.template()  data-slot  auto-render (slots)              │
+│  registry.boot()  registry.observe()                         │
 ├──────────────────────────────────────────────────────────────┤
 │  logger  persist  undoable  validate     (middleware)         │
 ├──────────────────────────────────────────────────────────────┤
@@ -103,9 +105,9 @@ jqc.scope('dropdown', () => ({
 </nav>
 ```
 
-Props via `data-props`:
+Initial data via `data-*` attributes:
 ```html
-<div data-scope="dropdown" data-props='{"position": "bottom"}'>...</div>
+<div data-scope="dropdown" data-position="bottom">...</div>
 ```
 
 ### Tier 3: Full Component (define())
@@ -611,6 +613,139 @@ This replaces the old `defineHeadless()` → `.styled()` pattern which generated
 
 ---
 
+## Hooks — React-Style Composables
+
+JQC provides React/Preact-style hooks that work inside scope factories or any function.
+
+### useEffect(fn, deps)
+
+React-style effect with explicit dependency array. Only re-runs when deps change. Reads inside the callback do NOT auto-track.
+
+```ts
+import { useEffect, signal } from 'jqc';
+
+const count = signal(0);
+const other = signal('hello');
+
+// Runs when count changes. Reading other.value does NOT trigger re-run.
+useEffect(() => {
+  document.title = `Count: ${count.value} (${other.value})`;
+}, [count]);
+
+// Run once on mount (empty deps). Return cleanup function.
+useEffect(() => {
+  const handler = () => console.log('scroll');
+  window.addEventListener('scroll', handler);
+  return () => window.removeEventListener('scroll', handler);
+}, []);
+
+// Watch multiple deps
+useEffect(() => {
+  fetchData(page.value, search.value);
+}, [page, search]);
+```
+
+### All Hooks
+
+| Hook | Returns | Description |
+|---|---|---|
+| `useEffect(fn, deps)` | `() => void` | React-style effect with dependency array |
+| `useLocalStorage(key, initial)` | `Signal<T>` | Signal backed by localStorage |
+| `useDebounce(signal, ms)` | `Signal<T>` | Debounced value (updates after silence) |
+| `useThrottle(signal, ms)` | `Signal<T>` | Throttled value (updates at most once per ms) |
+| `useReducer(reducer, initial)` | `[Signal<S>, dispatch]` | Redux-style state management |
+| `useMediaQuery(query)` | `Signal<boolean>` | Reactive CSS media query match |
+| `useWindowSize()` | `{ width, height }` | Reactive window dimensions |
+| `useOnline()` | `Signal<boolean>` | Online/offline status |
+| `useInterval(fn, ms)` | `Signal<number>` | Auto-cleanup interval with tick count |
+| `useTimeout(ms)` | `{ ready, reset }` | One-shot delay |
+| `useClickOutside($el, fn)` | `() => void` | Detect clicks outside element |
+| `useHover($el)` | `Signal<boolean>` | Hover state |
+| `useFocus($el)` | `Signal<boolean>` | Focus state |
+| `useToggle(initial?)` | `[Signal<boolean>, toggle]` | Boolean toggle |
+| `usePrevious(signal)` | `Signal<T \| undefined>` | Previous value tracker |
+| `useCounter(initial?)` | `{ count, inc, dec, reset, set }` | Numeric counter |
+
+### Using Hooks in Scopes
+
+```ts
+jqc.scope('app', ($el) => {
+  // React-style hooks — just call them
+  const theme = useLocalStorage('theme', 'dark');
+  const isMobile = useMediaQuery('(max-width: 768px)');
+  const { width } = useWindowSize();
+  const online = useOnline();
+  const [menuOpen, toggleMenu] = useToggle(false);
+  const search = signal('');
+  const debouncedSearch = useDebounce(search, 300);
+
+  // useEffect with deps — only fetch when debounced search changes
+  useEffect(() => {
+    if (debouncedSearch.value) fetchResults(debouncedSearch.value);
+  }, [debouncedSearch]);
+
+  // useReducer for complex state
+  const [state, dispatch] = useReducer((s, a) => {
+    switch (a.type) {
+      case 'add': return { ...s, items: [...s.items, a.item] };
+      case 'remove': return { ...s, items: s.items.filter(i => i.id !== a.id) };
+      default: return s;
+    }
+  }, { items: [] });
+
+  return { theme, isMobile, width, online, menuOpen, toggleMenu, search, state, dispatch };
+});
+```
+
+---
+
+## Slots & Auto-Render
+
+Scopes can register default templates. When a `data-scope` element is empty, the template auto-renders. Users override parts with `<template data-slot="name">`.
+
+### Registering a Template
+
+```ts
+jqc.scope('card', () => ({ title: signal(''), body: signal('') }));
+
+jqc.template('card', html`
+  <div data-slot="header" class="card-header">
+    <h3 data-text="title"></h3>
+  </div>
+  <div data-slot="body" class="card-body">
+    <p data-text="body"></p>
+  </div>
+  <div data-slot="footer" class="card-footer">
+    <button>OK</button>
+  </div>
+`);
+```
+
+### Zero-Config Usage
+
+```html
+<!-- Empty element — default template auto-renders -->
+<div data-scope="card" data-title="Hello" data-body="World"></div>
+```
+
+### Slot Override
+
+```html
+<!-- Override just the footer slot -->
+<div data-scope="card" data-title="Hello" data-body="World">
+  <template data-slot="footer">
+    <div class="card-footer">
+      <button class="primary">Save</button>
+      <button>Cancel</button>
+    </div>
+  </template>
+</div>
+```
+
+The rest of the template renders from defaults — only the overridden slot is replaced.
+
+---
+
 ## ComponentContext API Reference
 
 ### Signals & Binding
@@ -800,6 +935,9 @@ const analytics: Middleware = {
 | Reactive lists | Solid `<For>` | `each()` with keyed diffing |
 | Auto-discovery | Stimulus, Turbo | `registry.boot()` + `registry.observe()` |
 | Server initial state | Stimulus values | `data-*` attrs with auto-coercion |
+| useEffect(fn, deps) | React/Preact hooks | `useEffect()` with dep array |
+| Composable hooks | React/Vue hooks | `useLocalStorage`, `useDebounce`, `useReducer`, etc. |
+| Slots + auto-render | Web Components slots | `jqc.template()` + `data-slot` |
 
 ---
 
@@ -808,15 +946,23 @@ const analytics: Middleware = {
 ```
 src/
 ├── reactivity.ts   ← signal, computed, effect, batch, watch, nextTick
+├── hooks.ts        ← useEffect, useLocalStorage, useDebounce, useReducer, etc.
 ├── async.ts        ← resource() async data primitive
 ├── stores.ts       ← writable, readable, derived, produce (deep clone)
-├── template.ts     ← html``, css`` (adoptable stylesheets), each(), clone(), refs()
-├── directives.ts   ← expression engine, scope proxy, all directives,
-│                      scope registry, enhanced registry, attach/boot
+├── template.ts     ← html``, css``, escapeHtml(), each(), clone(), refs()
+├── directives.ts   ← expression engine (AST-sandboxed), scope proxy, all directives,
+│                      scope/template registry, slots, auto-render, attach/boot
 ├── core.ts         ← ComponentContext (use/props/cssVar), define, defineTemplate,
 │                      defineAsync, composables, middleware
-├── examples.ts     ← All 3 tiers + new features demonstrated
 └── index.ts        ← barrel export
+
+components/         ← headless UI components with default templates
+├── toast.ts        ← notification toasts
+├── column-settings.ts
+├── context-menu.ts
+├── batch-panel.ts
+├── inline-editor.ts
+└── index.ts        ← import 'jqc/components' registers all
 ```
 
 ## License
