@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { signal } from '../../reactivity';
-import { attach } from '../../directives';
+import { attach, boot, jqc } from '../../directives';
 
 function setup(html: string) {
   document.body.innerHTML = html;
@@ -235,5 +235,70 @@ describe('safe operations still work', () => {
     setup('<div id="t"><span data-text="`Hello ${name}`"></span></div>');
     attach('#t', () => ({ name: signal('World') }));
     expect($('#t span').text()).toBe('Hello World');
+  });
+});
+
+describe('F1: inline data-scope sandboxing', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  it('blocks malicious inline scope expressions', () => {
+    // This previously ran raw new Function() with no sandboxing
+    setup('<div data-scope="(alert(1), { count: 0 })"><span data-text="count"></span></div>');
+    boot();
+    // alert is a blocked global — expression should be rejected
+    expect($('span').text()).toBe('');
+  });
+
+  it('allows safe inline scope expressions', () => {
+    setup('<div data-scope="{ count: 0, name: \'test\' }"><span data-text="name"></span></div>');
+    boot();
+    expect($('span').text()).toBe('test');
+  });
+});
+
+describe('F6: proxy set restricts to existing props', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  it('cannot create new properties via expressions', () => {
+    setup('<div id="t"><button data-on:click="evil = 666">x</button><span data-text="count"></span></div>');
+    const count = signal(0);
+    const inst = attach('#t', () => ({ count }));
+    $('#t button').trigger('click');
+    // 'evil' does not exist on scope — set should be rejected
+    expect((inst.scope as any).evil).toBeUndefined();
+  });
+});
+
+describe('F18: restricted Object/Array globals', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+
+  it('allows Object.keys', () => {
+    setup('<div id="t"><span data-text="Object.keys({a:1,b:2}).length"></span></div>');
+    attach('#t', () => ({}));
+    expect($('#t span').text()).toBe('2');
+  });
+
+  it('blocks Object.setPrototypeOf', () => {
+    setup('<div id="t"><span data-text="typeof Object.setPrototypeOf"></span></div>');
+    attach('#t', () => ({}));
+    expect($('#t span').text()).toBe('undefined');
+  });
+
+  it('blocks Object.defineProperty', () => {
+    setup('<div id="t"><span data-text="typeof Object.defineProperty"></span></div>');
+    attach('#t', () => ({}));
+    expect($('#t span').text()).toBe('undefined');
+  });
+
+  it('blocks Object.getPrototypeOf', () => {
+    setup('<div id="t"><span data-text="typeof Object.getPrototypeOf"></span></div>');
+    attach('#t', () => ({}));
+    expect($('#t span').text()).toBe('undefined');
+  });
+
+  it('allows Array.isArray', () => {
+    setup('<div id="t"><span data-text="Array.isArray([1,2])"></span></div>');
+    attach('#t', () => ({}));
+    expect($('#t span').text()).toBe('true');
   });
 });

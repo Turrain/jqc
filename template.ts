@@ -63,6 +63,29 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): strin
 }
 
 // ─────────────────────────────────────────────
+// escapeHtml — prevent XSS in dynamic content
+// ─────────────────────────────────────────────
+
+const _escapeMap: Record<string, string> = {
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+};
+
+/**
+ * Escape HTML entities to prevent XSS when inserting dynamic content.
+ *
+ * Use this when interpolating user-supplied values into HTML:
+ * ```ts
+ * html`<div>${escapeHtml(userInput)}</div>`
+ * ```
+ *
+ * The `data-text` directive auto-escapes via jQuery's `.text()`.
+ * The `data-html` directive does NOT escape — use only with trusted content.
+ */
+export function escapeHtml(str: string): string {
+  return str.replace(/[&<>"']/g, ch => _escapeMap[ch]);
+}
+
+// ─────────────────────────────────────────────
 // css`...` — Scoped styles with auto-injection
 // ─────────────────────────────────────────────
 
@@ -400,7 +423,8 @@ export function refs($root: JQuery): Record<string, JQuery> {
   return new Proxy(map, {
     get(target, prop: string) {
       if (prop in target) return target[prop];
-      // Lazy lookup
+      // Sanitize prop to prevent selector injection
+      if (!/^[a-zA-Z_][\w-]*$/.test(prop)) return $();
       const $el = $root.find(`[data-ref="${prop}"]`);
       if ($el.length) {
         target[prop] = $el;

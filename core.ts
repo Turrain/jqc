@@ -447,6 +447,8 @@ export class ComponentContext<S extends object> {
       this._$refs = new Proxy(cache, {
         get(target, prop: string) {
           if (prop in target) return target[prop];
+          // Sanitize prop to prevent selector injection
+          if (!/^[a-zA-Z_][\w-]*$/.test(prop)) return $();
           const $el = $root.find(`[data-ref="${prop}"]`);
           if ($el.length) { target[prop] = $el; return $el; }
           return $();
@@ -556,13 +558,17 @@ export class ComponentContext<S extends object> {
    * Uses a scope class that is auto-added to $root.
    */
   injectStyles(styleId: string, cssFactory: (scopeClass: string) => string): string {
-    const scopeClass = `jqc-${styleId}`;
+    // Sanitize styleId — only allow safe characters
+    const safeId = styleId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const scopeClass = `jqc-${safeId}`;
     this._$root.addClass(scopeClass);
 
-    if (!ComponentContext._injectedStyles.has(styleId)) {
+    if (!ComponentContext._injectedStyles.has(safeId)) {
       const css = cssFactory(scopeClass);
-      $('head').append(`<style data-jqc-style="${styleId}">${css}</style>`);
-      ComponentContext._injectedStyles.add(styleId);
+      // Strip </style> sequences to prevent tag breakout
+      const safeCss = css.replace(/<\/style/gi, '<\\/style');
+      $('head').append(`<style data-jqc-style="${safeId}">${safeCss}</style>`);
+      ComponentContext._injectedStyles.add(safeId);
     }
     return scopeClass;
   }

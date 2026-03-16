@@ -372,11 +372,33 @@ function createScopeProxy(scope: Scope, extras?: Record<string, any>): any {
 const _allowedGlobals = new Set([
   'undefined', 'null', 'true', 'false', 'NaN', 'Infinity',
   'isNaN', 'isFinite', 'parseInt', 'parseFloat',
-  'Number', 'String', 'Boolean', 'Array', 'Object', 'JSON',
+  'Number', 'String', 'Boolean', 'JSON',
   'Math', 'Date', 'RegExp', 'Map', 'Set',
   'console',
   'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent',
 ]);
+
+// Safe subsets of Object and Array — blocks defineProperty, setPrototypeOf, etc.
+const _safeObject = Object.freeze({
+  keys: Object.keys,
+  values: Object.values,
+  entries: Object.entries,
+  assign: Object.assign,
+  freeze: Object.freeze,
+  fromEntries: Object.fromEntries,
+  is: Object.is,
+});
+
+const _safeArray = Object.freeze({
+  isArray: Array.isArray,
+  from: Array.from,
+  of: Array.of,
+});
+
+const _restrictedGlobals: Record<string, any> = {
+  Object: _safeObject,
+  Array: _safeArray,
+};
 
 // Property names that must never be resolved — blocks prototype chain escapes
 const _blockedProps = new Set([
@@ -441,8 +463,10 @@ function _wrapArray(arr: any[]): any {
 
 function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
   return new Proxy(scope, {
-    get(target, prop: string) {
-      // Symbol or internal — pass through
+    get(target, prop: string | symbol) {
+      // Block Symbol.unscopables — prevents with() from bypassing proxy
+      if (prop === Symbol.unscopables) return undefined;
+      // Other symbols — pass through
       if (typeof prop === 'symbol') return (target as any)[prop];
       // Layer 2: block dangerous property names
       if (_blockedProps.has(prop)) return undefined;
@@ -463,6 +487,8 @@ function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
         if (val !== null && typeof val === 'object') return _safeWrap(val);
         return val;
       }
+      // Restricted globals (safe subsets of Object/Array)
+      if (prop in _restrictedGlobals) return _restrictedGlobals[prop];
       // Allowed globals (Math, JSON, console, etc.)
       if (_allowedGlobals.has(prop)) return (globalThis as any)[prop];
       // Block everything else
@@ -470,6 +496,8 @@ function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
     },
     set(target, prop: string, value) {
       if (_blockedProps.has(prop)) return false; // reject dangerous sets
+      // Only allow setting properties that already exist on the scope
+      if (!(prop in target)) return false;
       const existing = target[prop];
       if (existing instanceof Signal && !(existing instanceof Computed)) {
         existing.value = value;
@@ -498,7 +526,14 @@ const directives: Record<string, DirectiveProcessor> = {
     );
   },
 
+  /**
+   * WARNING: data-html renders raw HTML. Only use with trusted content.
+   * For user-supplied content, use data-text (auto-escaped via jQuery .text()).
+   */
   html($el, { expression }, scope, disposeList) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn(`[JQC] data-html="${expression}" renders raw HTML. Ensure content is trusted to prevent XSS.`);
+    }
     const proxy = createScopeProxy(scope);
     disposeList.push(
       effect(() => { $el.html(evaluate(scope, expression, proxy) ?? ''); }),
@@ -862,6 +897,12 @@ const directives: Record<string, DirectiveProcessor> = {
     }
 
     const [, itemVar, indexVar, iterableExpr] = forMatch;
+
+    // SECURITY: block dangerous loop variable names
+    if (_dangerousProps.has(itemVar) || (indexVar && _dangerousProps.has(indexVar))) {
+      console.warn(`[JQC] data-for: blocked dangerous variable name in "${expression}"`);
+      return;
+    }
     const keyExpr = $el.attr('data-key') || null;
 
     const template = el;
@@ -949,6 +990,12 @@ const directives: Record<string, DirectiveProcessor> = {
     }
 
     const targetSelector = expression;
+    // Block teleporting to sensitive targets
+    const _blockedTeleportTargets = /^(head|body|html|script|style)$/i;
+    if (_blockedTeleportTargets.test(targetSelector.replace(/^[#.]/, ''))) {
+      console.warn(`[JQC] data-teleport: blocked sensitive target "${targetSelector}"`);
+      return;
+    }
     const $target = $(targetSelector);
     if ($target.length === 0) {
       console.warn(`[JQC] data-teleport: target "${targetSelector}" not found`);
@@ -1256,6 +1303,12 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
     scope = factory($el, $refs, initialData);
   } else {
     // Tier 1: Inline scope — evaluate as object expression
+    // SECURITY: validate via AST before compiling (same sandbox as directives)
+    if (!_isSafeExpr(scopeExpr)) {
+      console.error(`[JQC] data-scope: blocked unsafe expression "${scopeExpr}"`);
+      scope = {} as Scope;
+      return { scope, $refs, destroy: () => {} };
+    }
     try {
       const fn = new Function(`return(${scopeExpr})`);
       const raw = fn();

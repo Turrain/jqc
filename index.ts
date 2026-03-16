@@ -33,6 +33,7 @@ export {
 // ── Templates & Styles ──
 export {
   html,
+  escapeHtml,
   css,
   each,
   clone,
