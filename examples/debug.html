@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>JQC Debug</title>
+  <style>[data-cloak] { display: none !important; }</style>
+</head>
+<body>
+  <h2>Test 1: attach + method name</h2>
+  <div id="test1">
+    <button data-on:click="inc">+1 (method)</button>
+    <span data-text="count">0</span>
+  </div>
+
+  <h2>Test 2: attach + expression</h2>
+  <div id="test2">
+    <button data-on:click="count++">+1 (expr)</button>
+    <span data-text="count">0</span>
+  </div>
+
+  <h2>Test 3: data-scope inline</h2>
+  <div data-scope="{ count: 0 }" data-cloak>
+    <button data-on:click="count++">+1 (scope)</button>
+    <span data-text="count">0</span>
+  </div>
+
+  <h2>Test 4: calendar</h2>
+  <div data-scope="calendar" data-cloak>
+    <button data-on:click="prev()">&larr; prev</button>
+    <span data-text="title"></span>
+    <button data-on:click="next()">next &rarr;</button>
+    <table data-ref="grid"></table>
+  </div>
+
+  <script type="module">
+    import $ from 'jquery';
+    window.$ = $;
+    window.jQuery = $;
+
+    import '../calendar.ts';
+    import { attach, boot, signal } from '../index.ts';
+
+    // Test 1
+    attach('#test1', () => {
+      const count = signal(0);
+      return {
+        count,
+        inc: () => { console.log('test1: inc called'); count.update(n => n + 1); },
+      };
+    });
+
+    // Test 2
+    attach('#test2', () => {
+      const count = signal(0);
+      return { count };
+    });
+
+    // Test 3 & 4 auto-boot
+    boot();
+
+    console.log('All mounted');
+  </script>
+</body>
+</html>

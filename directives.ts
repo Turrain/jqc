@@ -433,17 +433,20 @@ const directives: Record<string, DirectiveProcessor> = {
     const method = resolveMethod(scope, expression);
 
     let coreHandler = function (this: HTMLElement, e: JQuery.Event) {
-      // Key modifiers
-      for (const mod of modifiers) {
-        if (mod in keyMap) {
-          if ((e.originalEvent as KeyboardEvent)?.key !== keyMap[mod]) return;
+      // Key modifiers — only check for keyboard events
+      if (e.type === 'keydown' || e.type === 'keyup' || e.type === 'keypress') {
+        for (const mod of modifiers) {
+          if (mod in keyMap) {
+            const origEvent = e.originalEvent as KeyboardEvent | undefined;
+            if (origEvent?.key !== keyMap[mod]) return;
+          }
         }
+        // Modifier key checks
+        if (modifiers.includes('shift') && !e.shiftKey) return;
+        if (modifiers.includes('ctrl') && !e.ctrlKey) return;
+        if (modifiers.includes('alt') && !e.altKey) return;
+        if (modifiers.includes('meta') && !e.metaKey) return;
       }
-      // Modifier key checks
-      if (modifiers.includes('shift') && !e.shiftKey) return;
-      if (modifiers.includes('ctrl') && !e.ctrlKey) return;
-      if (modifiers.includes('alt') && !e.altKey) return;
-      if (modifiers.includes('meta') && !e.metaKey) return;
 
       if (modifiers.includes('prevent')) e.preventDefault();
       if (modifiers.includes('stop')) e.stopPropagation();
