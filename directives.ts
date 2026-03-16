@@ -746,8 +746,8 @@ function parseDirectives($el: JQuery): DirectiveBinding[] {
     if (afterPrefix === 'transition' || afterPrefix.startsWith('transition:')) continue;
     // Skip data-key — used by data-for, not a directive
     if (afterPrefix === 'key') continue;
-    // Skip data-props, data-state, data-scope — handled separately
-    if (afterPrefix === 'props' || afterPrefix === 'state' || afterPrefix === 'scope') continue;
+    // Skip data-scope — handled separately
+    if (afterPrefix === 'scope') continue;
 
     // e.g. "class:active", "on:click.prevent", "text", "show"
     const colonIdx = afterPrefix.indexOf(':');
@@ -870,10 +870,69 @@ export function attach(
 }
 
 // ─────────────────────────────────────────────
+// Data attribute parser (Stimulus-style)
+// ─────────────────────────────────────────────
+
+/** Names reserved by JQC — not passed as initial data */
+const _reservedAttrs = new Set([
+  'scope', 'jqc', 'cloak', 'ignore', 'ref', 'key',
+  'text', 'html', 'show', 'hide', 'if', 'for',
+  'teleport', 'transition', 'jqc-attached', 'jqc-css',
+]);
+
+/**
+ * Parse all non-directive data-* attributes from an element.
+ * Auto-coerces types: numbers, booleans, JSON arrays/objects.
+ *
+ * ```html
+ * <div data-scope="counter" data-count="42" data-name="John" data-active="true">
+ * ```
+ * → `{ count: 42, name: "John", active: true }`
+ */
+function parseDataAttrs(el: HTMLElement): Record<string, any> {
+  const result: Record<string, any> = {};
+  for (const attr of Array.from(el.attributes)) {
+    if (!attr.name.startsWith('data-')) continue;
+    const key = attr.name.slice(5); // strip "data-"
+
+    // Skip JQC directives and reserved names
+    if (_reservedAttrs.has(key)) continue;
+    // Skip directive-style attrs (data-on:click, data-class:foo, etc.)
+    if (key.includes(':')) continue;
+    // Skip transition sub-attrs
+    if (key.startsWith('transition')) continue;
+
+    // Camelcase: data-page-size → pageSize
+    const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+
+    result[camel] = coerce(attr.value);
+  }
+  return result;
+}
+
+/** Auto-coerce string attribute to JS type */
+function coerce(val: string): any {
+  // Boolean
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+  // Null/undefined
+  if (val === 'null') return null;
+  if (val === 'undefined') return undefined;
+  // Number (including negative and float)
+  if (val !== '' && !isNaN(Number(val))) return Number(val);
+  // JSON array or object
+  if ((val.startsWith('[') && val.endsWith(']')) || (val.startsWith('{') && val.endsWith('}'))) {
+    try { return JSON.parse(val); } catch { /* fall through */ }
+  }
+  // String
+  return val;
+}
+
+// ─────────────────────────────────────────────
 // Scope Registry (Alpine.data-style)
 // ─────────────────────────────────────────────
 
-type ScopeFactory = ($el: JQuery, $refs: Record<string, JQuery>, initialData?: Record<string, any>) => Scope;
+type ScopeFactory = ($el: JQuery, $refs: Record<string, JQuery>, initial?: Record<string, any>) => Scope;
 const _scopeRegistry = new Map<string, ScopeFactory>();
 
 /**
@@ -905,17 +964,13 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
 
   let scope: Scope;
 
-  // Parse data-props for initial data
-  const propsAttr = el.getAttribute('data-props');
-  let initialData: Record<string, any> | undefined;
-  if (propsAttr) {
-    try { initialData = JSON.parse(propsAttr); } catch { /* ignore */ }
-  }
+  // Parse initial data from data-* attributes (Stimulus-style)
+  const initialData = parseDataAttrs(el);
 
   // Check: is it a named scope (registered factory) or inline expression?
   const factory = _scopeRegistry.get(scopeExpr);
   if (factory) {
-    // Tier 2: Named scope — call the factory
+    // Tier 2: Named scope — call the factory with parsed data-* attrs
     scope = factory($el, $refs, initialData);
   } else {
     // Tier 1: Inline scope — evaluate as object expression
@@ -940,11 +995,11 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
     }
   }
 
-  // Merge initial data from data-props
-  if (initialData) {
+  // Merge initial data from data-* attributes into existing signals
+  if (Object.keys(initialData).length > 0) {
     for (const [key, val] of Object.entries(initialData)) {
       const existing = (scope as any)[key];
-      if (existing instanceof Signal) {
+      if (existing instanceof Signal && !(existing instanceof Computed)) {
         existing.value = val;
       }
     }
@@ -1042,23 +1097,6 @@ class Registry {
     return instances;
   }
 
-  /** Auto-mount elements with data-state (hydration mode) */
-  hydrate(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
-    const instances: AttachInstance[] = [];
-    $(root).find('[data-state]:not([data-jqc-attached])').each((_, el) => {
-      const scopeExpr = el.getAttribute('data-scope');
-      const jqcName = el.getAttribute('data-jqc');
-      if (scopeExpr) {
-        instances.push(processScope($(el), scopeExpr));
-      } else if (jqcName) {
-        const instance = this._mountElement(el, true);
-        if (instance) instances.push(instance);
-      }
-    });
-    this._instances.push(...instances);
-    return instances;
-  }
-
   /** Watch for dynamically added elements */
   observe(root: HTMLElement | Document = document): void {
     if (this._observer) return;
@@ -1104,7 +1142,7 @@ class Registry {
     this._instances = [];
   }
 
-  private _mountElement(el: HTMLElement, _isHydration = false): AttachInstance | null {
+  private _mountElement(el: HTMLElement): AttachInstance | null {
     const name = el.getAttribute('data-jqc');
     if (!name) return null;
 
@@ -1114,17 +1152,14 @@ class Registry {
       return null;
     }
 
-    const propsAttr = el.getAttribute('data-props');
-    let props: Record<string, any> | undefined;
-    if (propsAttr) {
-      try { props = JSON.parse(propsAttr); } catch { console.warn(`[JQC] Invalid data-props JSON on "${name}"`); }
-    }
+    // Parse initial data from data-* attributes (Stimulus-style)
+    const initialData = parseDataAttrs(el);
 
     if (typeof entry === 'function' && !('mount' in entry)) {
       return attach(el, entry as () => Scope);
     } else {
       const def = entry as { mount: ($root: JQuery, props?: any) => { destroy(): void } };
-      const instance = def.mount($(el), props);
+      const instance = def.mount($(el), initialData);
       return {
         scope: {} as Scope,
         $refs: {},

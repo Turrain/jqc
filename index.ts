@@ -97,8 +97,3 @@ export {
   type ResourceState,
 } from './async';
 
-// ── Hydration ──
-export {
-  hydrate,
-  type HydrateInstance,
-} from './hydrate';

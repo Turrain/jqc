@@ -715,28 +715,30 @@ registry.disconnect();
 
 ---
 
-## Server Hydration
+## Server-Rendered Pages
+
+No separate hydration API. Server renders HTML with `data-*` attributes for initial state, client calls `boot()` — same as fresh mount.
 
 ```html
-<!-- Server renders HTML with data-state -->
-<div data-scope="counter" data-state='{"count": 42}' data-cloak>
+<!-- Server renders this (e.g. from Rails, Django, PHP) -->
+<div data-scope="counter" data-count="42" data-step="5" data-cloak>
   <span data-text="count">42</span>
-  <button data-on:click="count++">+</button>
+  <button data-on:click="count += step">+</button>
 </div>
 ```
 
 ```ts
-import { registry, hydrate } from 'jqc';
+// Scope factory receives parsed data-* attrs as third argument
+jqc.scope('counter', ($el, $refs, initial) => ({
+  count: signal(initial.count ?? 0),
+  step: signal(initial.step ?? 1),
+}));
 
-// Auto-hydrate: reads data-state, attaches reactivity without re-render
-registry.hydrate();
-
-// Or manual hydrate with custom setup
-hydrate('#counter', (ctx, state) => {
-  const count = ctx.signal(state.count);
-  ctx.effect(() => ctx.$refs.value.text(count.value));
-});
+// Just boot. data-count="42" → { count: 42 } auto-coerced.
+registry.boot();
 ```
+
+Data attributes are auto-coerced: `"42"` → `42`, `"true"` → `true`, `"[1,2,3]"` → `[1,2,3]`. Kebab-case attributes become camelCase: `data-page-size="20"` → `{ pageSize: 20 }`. Works with any backend template engine: `data-count="<%= count %>"`, `data-count="{{ count }}"`, etc.
 
 ---
 
@@ -797,7 +799,7 @@ const analytics: Middleware = {
 | Adoptable stylesheets | Lit | `css`` ` with `CSSStyleSheet` API |
 | Reactive lists | Solid `<For>` | `each()` with keyed diffing |
 | Auto-discovery | Stimulus, Turbo | `registry.boot()` + `registry.observe()` |
-| Server hydration | Astro, Vue SSR | `hydrate()`, `data-state` |
+| Server initial state | Stimulus values | `data-*` attrs with auto-coercion |
 
 ---
 
@@ -813,7 +815,6 @@ src/
 │                      scope registry, enhanced registry, attach/boot
 ├── core.ts         ← ComponentContext (use/props/cssVar), define, defineTemplate,
 │                      defineAsync, composables, middleware
-├── hydrate.ts      ← hydrate() for server-rendered DOM
 ├── examples.ts     ← All 3 tiers + new features demonstrated
 └── index.ts        ← barrel export
 ```

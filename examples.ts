@@ -19,7 +19,6 @@ import { resource } from './async';
 import { writable, readable, derived } from './stores';
 import { html, css, each, clone, refs } from './template';
 import { attach, register, boot, registerDirective, registry, jqc } from './directives';
-import { hydrate } from './hydrate';
 import type { Signal } from './reactivity';
 
 // ╔═══════════════════════════════════════════════════════════════╗
@@ -821,27 +820,29 @@ export const DataViewer = define({
  */
 
 // ╔═══════════════════════════════════════════════════════════════╗
-// ║  R. HYDRATION — Server-Rendered DOM                           ║
+// ║  R. SERVER-RENDERED DOM — just boot(), no special API         ║
 // ╚═══════════════════════════════════════════════════════════════╝
 
 /**
+ * Server renders HTML with data-* attributes for initial state.
+ * Client calls boot() — same as fresh mount, no separate hydration API.
+ *
  * ```html
- * <!-- Server renders this -->
- * <div data-scope="counter" data-state='{"count": 42}' data-cloak>
+ * <!-- Server renders: initial values as data-* attributes -->
+ * <div data-scope="counter" data-count="42" data-step="5" data-cloak>
  *   <span data-text="count">42</span>
- *   <button data-on:click="count++">+</button>
+ *   <button data-on:click="count += step">+</button>
  * </div>
  * ```
  *
  * ```ts
- * // Option 1: Auto-hydrate via registry
- * registry.hydrate();
+ * // Same scope factory — initial arg receives { count: 42, step: 5 }
+ * jqc.scope('counter', ($el, $refs, initial) => ({
+ *   count: signal(initial.count ?? 0),
+ *   step: signal(initial.step ?? 1),
+ * }));
  *
- * // Option 2: Manual hydrate with custom setup
- * hydrate('#counter', (ctx, state) => {
- *   const count = ctx.signal(state.count);
- *   ctx.effect(() => ctx.$refs.value.text(count.value));
- *   ctx.on('click', '[data-ref="inc"]', () => count.update(n => n + 1));
- * });
+ * // Just boot. No separate hydrate(). data-* attrs auto-parsed.
+ * registry.boot();
  * ```
  */
