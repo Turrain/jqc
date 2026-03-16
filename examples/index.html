@@ -3,13 +3,85 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>JQC Examples</title>
-  <style>
-    [data-cloak] { display: none !important; }
-  </style>
+  <title>JQC Calendar — 3 Versions, 1 Scope</title>
+  <link rel="stylesheet" href="./style.css" />
+  <style>[data-cloak] { display: none !important; }</style>
 </head>
 <body>
-  <h1>JQC Examples</h1>
+  <h1>JQC Headless Calendar</h1>
+  <p>Same <code>data-scope="calendar"</code>, three different HTML/CSS treatments.</p>
+
+  <div class="demos">
+
+    <!-- ═══════════════════════════════════════════ -->
+    <!-- 1. MINIMAL — plain table, no frills        -->
+    <!-- ═══════════════════════════════════════════ -->
+    <section class="demo">
+      <h2>1. Minimal</h2>
+      <div data-scope="calendar" data-cloak>
+        <div class="cal-header">
+          <button data-on:click="prev()">&larr;</button>
+          <span data-text="title"></span>
+          <button data-on:click="next()">&rarr;</button>
+        </div>
+        <table data-ref="grid"></table>
+        <div class="cal-footer">
+          <button data-on:click="today()">Today</button>
+          <small>Selected: <span data-text="selected ?? 'none'"></span></small>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════ -->
+    <!-- 2. STYLED — clean modern card              -->
+    <!-- ═══════════════════════════════════════════ -->
+    <section class="demo">
+      <h2>2. Styled</h2>
+      <div data-scope="calendar" class="cal-styled" data-cloak>
+        <div class="cal-header">
+          <button data-on:click="prev()" class="cal-nav">&lsaquo;</button>
+          <strong data-text="title"></strong>
+          <button data-on:click="next()" class="cal-nav">&rsaquo;</button>
+        </div>
+        <table data-ref="grid"></table>
+        <div class="cal-footer">
+          <button data-on:click="today()" class="cal-today-btn">Today</button>
+          <span class="cal-selected-label" data-show="selected">
+            <span data-text="selected"></span>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════════════════ -->
+    <!-- 3. DATE PICKER — input + dropdown          -->
+    <!-- ═══════════════════════════════════════════ -->
+    <section class="demo">
+      <h2>3. Date Picker</h2>
+      <div data-scope="calendar" class="cal-picker" data-cloak>
+        <div class="cal-picker-input">
+          <input type="text" readonly
+                 data-attr:value="selected ?? ''"
+                 data-on:click="pickerOpen = !pickerOpen"
+                 placeholder="Pick a date..." />
+          <button data-on:click="pickerOpen = !pickerOpen" class="cal-picker-toggle">&#x1F4C5;</button>
+        </div>
+        <div class="cal-picker-dropdown" data-show="pickerOpen">
+          <div class="cal-header">
+            <button data-on:click="prev()" class="cal-nav">&lsaquo;</button>
+            <strong data-text="title"></strong>
+            <button data-on:click="next()" class="cal-nav">&rsaquo;</button>
+          </div>
+          <table data-ref="grid"></table>
+          <div class="cal-footer">
+            <button data-on:click="today()">Today</button>
+            <button data-on:click="pickerOpen = false">Close</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
 
   <script type="module" src="./main.ts"></script>
 </body>
