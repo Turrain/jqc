@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JQC DataTable</title>
+  <link rel="stylesheet" href="./datatable.css" />
+  <style>[data-cloak] { display: none !important; }</style>
+</head>
+<body>
+  <h1>JQC DataTable</h1>
+  <p>Slot + auto-render system. Compare the three versions below.</p>
+
+  <div class="examples">
+
+    <!-- ════════════════════════════════════════════ -->
+    <!-- 1. ZERO CONFIG — fully auto-rendered         -->
+    <!-- ════════════════════════════════════════════ -->
+    <section>
+      <h2>1. Zero Config (auto-render)</h2>
+      <p>Just <code>data-scope="datatable"</code> — everything auto-renders from the default template.</p>
+
+      <div data-scope="datatable" class="dt-shell" data-cloak data-per-page="10" id="dt1">
+        <!-- Empty! Default template renders everything. -->
+      </div>
+    </section>
+
+    <!-- ════════════════════════════════════════════ -->
+    <!-- 2. SLOT OVERRIDE — custom footer             -->
+    <!-- ════════════════════════════════════════════ -->
+    <section>
+      <h2>2. Custom Footer (slot override)</h2>
+      <p>Default template + override the <code>footer</code> slot with a simpler pagination.</p>
+
+      <div data-scope="datatable" class="dt-shell" data-cloak data-per-page="5" id="dt2">
+        <!-- Override just the footer slot -->
+        <template data-slot="footer">
+          <div class="dt-footer dt-footer-simple">
+            <button data-on:click="prevPage()" data-attr:disabled="page <= 1">← Previous</button>
+            <span data-text="'Page ' + page + ' of ' + totalPages"></span>
+            <button data-on:click="nextPage()" data-attr:disabled="page >= totalPages">Next →</button>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- ════════════════════════════════════════════ -->
+    <!-- 3. SLOT OVERRIDE — custom toolbar            -->
+    <!-- ════════════════════════════════════════════ -->
+    <section>
+      <h2>3. Custom Toolbar (slot override)</h2>
+      <p>Override the <code>toolbar</code> slot with a branded header.</p>
+
+      <div data-scope="datatable" class="dt-shell" data-cloak data-per-page="10" id="dt3">
+        <template data-slot="toolbar">
+          <div class="dt-toolbar dt-toolbar-branded">
+            <strong>📊 Employee Directory</strong>
+            <input type="text" placeholder="🔍 Filter employees..."
+                   data-val="search"
+                   data-on:input.debounce.300="setSearch(search)" />
+            <span data-text="totalCount + ' employees'"></span>
+          </div>
+        </template>
+      </div>
+    </section>
+
+  </div>
+
+  <script type="module" src="./datatable-main.ts"></script>
+</body>
+</html>

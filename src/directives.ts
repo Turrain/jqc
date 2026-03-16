@@ -1204,7 +1204,7 @@ export function attach(
 
 /** Names reserved by JQC — not passed as initial data */
 const _reservedAttrs = new Set([
-  'scope', 'jqc', 'cloak', 'ignore', 'ref', 'key',
+  'scope', 'jqc', 'cloak', 'ignore', 'ref', 'key', 'slot',
   'text', 'html', 'show', 'hide', 'if', 'for',
   'teleport', 'transition', 'jqc-attached', 'jqc-css',
 ]);
@@ -1263,13 +1263,39 @@ function coerce(val: string): any {
 
 type ScopeFactory = ($el: JQuery, $refs: Record<string, JQuery>, initial?: Record<string, any>) => Scope;
 const _scopeRegistry = new Map<string, ScopeFactory>();
+const _templateRegistry = new Map<string, string>(); // scope name → default HTML
+const _slotRegistry = new Map<string, Map<string, string>>(); // scope name → { slotName → HTML }
 
 /**
  * Register a named scope factory (Tier 2 components).
  * Like Alpine.data() — just a function that returns a reactive scope.
+ *
+ * ```ts
+ * jqc.scope('dropdown', ($el, $refs, initial) => ({...}));
+ * ```
  */
 function registerScope(name: string, factory: ScopeFactory): void {
   _scopeRegistry.set(name, factory);
+}
+
+/**
+ * Register a default template for a named scope.
+ * When a data-scope element is empty, this template is auto-rendered.
+ * Users override parts via `<template data-slot="name">` inside the element.
+ *
+ * ```ts
+ * jqc.template('datatable', `
+ *   <div data-slot="toolbar">...</div>
+ *   <table>
+ *     <thead data-slot="thead">...</thead>
+ *     <tbody data-slot="tbody">...</tbody>
+ *   </table>
+ *   <div data-slot="footer">...</div>
+ * `);
+ * ```
+ */
+function registerTemplate(name: string, html: string): void {
+  _templateRegistry.set(name, html);
 }
 
 /**
@@ -1291,12 +1317,62 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
     }
   });
 
-  let scope: Scope;
-
   // Parse initial data from data-* attributes (Stimulus-style)
   const initialData = parseDataAttrs(el);
 
-  // Check: is it a named scope (registered factory) or inline expression?
+  // ── Slots + Auto-render (BEFORE factory — effects need DOM to exist) ──
+
+  // Collect user-defined slot overrides (direct children only)
+  const userSlots = new Map<string, Element>();
+  $el.children('template[data-slot]').each((_, tpl) => {
+    const name = tpl.getAttribute('data-slot')!;
+    userSlots.set(name, tpl);
+  });
+
+  // Auto-render: if element is empty (or only has slot templates), inject default template
+  const defaultTpl = _templateRegistry.get(scopeExpr);
+  const hasContent = $el.children().filter((_, child) =>
+    !(child.tagName === 'TEMPLATE' && child.hasAttribute('data-slot'))
+  ).length > 0;
+
+  if (defaultTpl && !hasContent) {
+    const $tpl = $('<div>').html(defaultTpl);
+
+    // Replace data-slot markers with user overrides
+    userSlots.forEach((userTpl, slotName) => {
+      const $marker = $tpl.find(`[data-slot="${slotName}"]`);
+      if ($marker.length) {
+        // Get content from the <template> element
+        const tplEl = userTpl as HTMLTemplateElement;
+        if (tplEl.content) {
+          // Real <template> — clone its content
+          $marker.replaceWith($(tplEl.content.cloneNode(true)).children());
+        } else {
+          // Fallback — use innerHTML
+          $marker.replaceWith($(tplEl).html()!);
+        }
+      }
+    });
+
+    // Remove user slot templates from the element (consumed)
+    $el.children('template[data-slot]').remove();
+
+    // Inject the rendered template
+    $el.append($tpl.contents());
+  }
+
+  // Re-collect refs after auto-render
+  $el.find('[data-ref]').each((_, refEl) => {
+    const closestScope = $(refEl).closest('[data-scope]')[0];
+    if (closestScope === el) {
+      $refs[refEl.getAttribute('data-ref')!] = $(refEl);
+    }
+  });
+
+  // ── Factory ──
+
+  let scope: Scope;
+
   const factory = _scopeRegistry.get(scopeExpr);
   if (factory) {
     // Tier 2: Named scope — call the factory with parsed data-* attrs
@@ -1511,6 +1587,7 @@ export const registry = new Registry();
 /** Public API for scope registration */
 export const jqc = {
   scope: registerScope,
+  template: registerTemplate,
   bootScopes(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
     const instances: AttachInstance[] = [];
     $(root).find('[data-scope]:not([data-jqc-attached])').each((_, el) => {
