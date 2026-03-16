@@ -10,6 +10,13 @@ export {
   untracked,
 } from './reactivity';
 
+// ── Reactivity (new) ──
+export {
+  watch,
+  nextTick,
+  type WatchOptions,
+} from './reactivity';
+
 // ── Stores ──
 export {
   writable,
@@ -42,6 +49,8 @@ export {
   register,
   boot,
   registerDirective,
+  registry,
+  jqc,
   type Scope,
   type AttachInstance,
 } from './directives';
@@ -52,6 +61,7 @@ export {
   define,
   defineTemplate,
   defineHeadless,
+  defineAsync,
 
   // Runtime class
   ComponentContext,
@@ -76,4 +86,19 @@ export {
   type SlotFn,
   type ThemeTokens,
   type DeepPartial,
+  type PropDef,
+  type AsyncComponentOptions,
 } from './core';
+
+// ── Async ──
+export {
+  resource,
+  type Resource,
+  type ResourceState,
+} from './async';
+
+// ── Hydration ──
+export {
+  hydrate,
+  type HydrateInstance,
+} from './hydrate';
