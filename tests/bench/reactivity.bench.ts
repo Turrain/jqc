@@ -1,5 +1,5 @@
 import { bench, describe } from 'vitest';
-import { signal as jqcSignal, computed as jqcComputed, effect as jqcEffect, batch as jqcBatch } from '../../reactivity';
+import { signal as jqcSignal, computed as jqcComputed, effect as jqcEffect, batch as jqcBatch } from '../../src/reactivity';
 import { signal as preactSignal, computed as preactComputed, effect as preactEffect, batch as preactBatch } from '@preact/signals-core';
 
 // ── Signal create + read + write ──

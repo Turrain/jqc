@@ -125,7 +125,7 @@ export function readable<T>(
   function _stop(): void {
     if (!_started) return;
     _started = false;
-    _stopFn?.();
+    if (typeof _stopFn === 'function') _stopFn();
   }
 
   return {

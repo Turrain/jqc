@@ -13,13 +13,13 @@
  *   H. AUTO-BOOT             — Register + auto-discover components on page.
  */
 
-import { define, defineTemplate, defineAsync, logger, persist, undoable, validate } from './core';
-import { signal, computed, batch, watch, nextTick } from './reactivity';
-import { resource } from './async';
-import { writable, readable, derived } from './stores';
-import { html, css, each, clone, refs } from './template';
-import { attach, register, boot, registerDirective, registry, jqc } from './directives';
-import type { Signal } from './reactivity';
+import { define, defineTemplate, defineAsync, logger, persist, undoable, validate } from './src/core';
+import { signal, computed, batch, watch, nextTick } from './src/reactivity';
+import { resource } from './src/async';
+import { writable, readable, derived } from './src/stores';
+import { html, css, each, clone, refs } from './src/template';
+import { attach, register, boot, registerDirective, registry, jqc } from './src/directives';
+import type { Signal } from './src/reactivity';
 
 // ╔═══════════════════════════════════════════════════════════════╗
 // ║  A. DIRECTIVES — Zero JS templates. HTML is the source.      ║

@@ -3,6 +3,6 @@ import $ from 'jquery';
 (window as any).jQuery = $;
 
 import '../calendar';
-import { boot } from '../index';
+import { boot } from '../src/index';
 
 $(() => boot());

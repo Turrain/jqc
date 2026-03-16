@@ -1,33 +1,68 @@
 {
   "name": "jqc",
   "version": "1.0.0",
-  "description": "Reactive components that *embrace* jQuery instead of fighting it.",
-  "main": "index.ts",
+  "description": "Signal-based reactive component SDK for jQuery. No virtual DOM. No build step required.",
+  "type": "module",
+  "main": "dist/jqc.cjs.js",
+  "module": "dist/jqc.es.js",
+  "unpkg": "dist/jqc.umd.js",
+  "types": "dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/jqc.es.js",
+      "require": "./dist/jqc.cjs.js",
+      "types": "./dist/types/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build -c vite.lib.config.ts && tsc",
+    "build:examples": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "bench": "vitest bench"
+    "bench": "vitest bench",
+    "prepublishOnly": "npm run build"
   },
-  "keywords": [],
+  "keywords": [
+    "jquery",
+    "signals",
+    "reactive",
+    "components",
+    "alpine",
+    "no-virtual-dom",
+    "fine-grained"
+  ],
   "author": "",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": ""
+  },
+  "peerDependencies": {
+    "jquery": ">=3.0.0"
+  },
+  "dependencies": {
+    "acorn": "^8.16.0"
+  },
   "devDependencies": {
     "@playwright/test": "^1.58.2",
     "@preact/signals-core": "^1.14.0",
     "@types/jquery": "^4.0.0",
     "alpinejs": "^3.15.8",
     "happy-dom": "^20.8.4",
+    "jquery": "^4.0.0",
     "jsdom": "^29.0.0",
     "typescript": "^5.9.3",
     "vite": "^8.0.0",
     "vitest": "^4.1.0"
-  },
-  "dependencies": {
-    "acorn": "^8.16.0",
-    "jquery": "^4.0.0"
   }
 }

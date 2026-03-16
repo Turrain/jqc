@@ -386,7 +386,7 @@ export class ComponentContext<S extends object> {
   onMount(fn: () => void | (() => void)): void {
     let cleanup: (() => void) | void;
     this.hook('mounted', () => { cleanup = fn(); });
-    this.hook('beforeDestroy', () => { cleanup?.(); });
+    this.hook('beforeDestroy', () => { if (typeof cleanup === 'function') cleanup(); });
   }
 
   /** Shorthand: hook('beforeDestroy', fn) */

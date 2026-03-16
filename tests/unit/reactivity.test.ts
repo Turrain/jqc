@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { signal, computed, effect, batch, untracked, watch, nextTick } from '../../reactivity';
+import { signal, computed, effect, batch, untracked, watch, nextTick } from '../../src/reactivity';
 
 describe('Signal', () => {
   it('reads and writes values', () => {

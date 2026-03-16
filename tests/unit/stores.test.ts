@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { writable, readable, derived, produce } from '../../stores';
-import { effect } from '../../reactivity';
+import { writable, readable, derived, produce } from '../../src/stores';
+import { effect } from '../../src/reactivity';
 
 describe('writable', () => {
   it('set/get/reset', () => {

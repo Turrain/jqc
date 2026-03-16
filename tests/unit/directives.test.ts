@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { signal, computed, effect } from '../../reactivity';
-import { attach, boot, register, jqc, registry } from '../../directives';
+import { signal, computed, effect } from '../../src/reactivity';
+import { attach, boot, register, jqc, registry } from '../../src/directives';
 
 function setup(html: string) {
   document.body.innerHTML = html;

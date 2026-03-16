@@ -749,7 +749,7 @@ const directives: Record<string, DirectiveProcessor> = {
       if (e.type === 'keydown' || e.type === 'keyup' || e.type === 'keypress') {
         for (const mod of modifiers) {
           if (mod in keyMap) {
-            const origEvent = e.originalEvent as KeyboardEvent | undefined;
+            const origEvent = (e as any).originalEvent as KeyboardEvent | undefined;
             if (origEvent?.key !== keyMap[mod]) return;
           }
         }
@@ -762,7 +762,7 @@ const directives: Record<string, DirectiveProcessor> = {
 
       if (modifiers.includes('prevent')) e.preventDefault();
       if (modifiers.includes('stop')) e.stopPropagation();
-      if (modifiers.includes('self') && e.target !== this) return;
+      if (modifiers.includes('self') && (e as any).target !== this) return;
 
       if (method) {
         method.call(scope, e, this);
@@ -804,7 +804,7 @@ const directives: Record<string, DirectiveProcessor> = {
     // Outside modifier
     if (modifiers.includes('outside')) {
       const outsideHandler = (e: JQuery.Event) => {
-        if (!$el[0]?.contains(e.target as Node)) {
+        if (!$el[0]?.contains((e as any).target as Node)) {
           coreHandler.call($el[0]!, e);
         }
       };
@@ -966,7 +966,7 @@ const directives: Record<string, DirectiveProcessor> = {
         let $lastEl = $placeholder;
         for (const t of newTracked) {
           $lastEl.after(t.$el);
-          $lastEl = t.$el.last();
+          $lastEl = t.$el.last() as any;
         }
 
         tracked = newTracked;

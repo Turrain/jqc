@@ -355,12 +355,12 @@ export function each<T>(options: EachOptions<T>): () => void {
         // Reuse existing node — just re-hydrate with new data
         const existing = tracked[existingIdx];
         existing.cleanup?.();
-        const cleanup = hydrate(existing.$el, items[i], i) ?? undefined;
+        const cleanup = (hydrate(existing.$el, items[i], i) ?? undefined) as (() => void) | undefined;
         newTracked.push({ key: k, $el: existing.$el, cleanup });
       } else {
         // Create new node
         const $el = createEl();
-        const cleanup = hydrate($el, items[i], i) ?? undefined;
+        const cleanup = (hydrate($el, items[i], i) ?? undefined) as (() => void) | undefined;
 
         if (enterClass) {
           $el.addClass(enterClass);

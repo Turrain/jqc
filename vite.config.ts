@@ -5,13 +5,13 @@ export default defineConfig({
   root: 'examples',
   resolve: {
     alias: {
-      'jqc': resolve(__dirname, 'index.ts'),
+      'jqc': resolve(__dirname, 'src/index.ts'),
     },
   },
   server: {
     open: true,
   },
   build: {
-    outDir: resolve(__dirname, 'dist'),
+    outDir: resolve(__dirname, 'dist-examples'),
   },
 });

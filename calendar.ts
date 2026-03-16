@@ -8,8 +8,8 @@
  *   <div data-scope="calendar" data-month="2" data-year="2026">...</div>
  */
 
-import { signal, computed } from './reactivity';
-import { jqc } from './directives';
+import { signal, computed } from './src/reactivity';
+import { jqc } from './src/directives';
 
 // ─────────────────────────────────────────────
 // Types
