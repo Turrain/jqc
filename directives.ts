@@ -129,7 +129,7 @@ function resolveMethod(scope: Scope, expr: string): ((...args: any[]) => any) | 
 // Expression evaluation (Alpine.js-style)
 // ─────────────────────────────────────────────
 
-const _exprCache = new Map<string, Function>();
+const _exprCache = new Map<string, Function | null>(); // null = plain identifier
 const _identifierRe = /^[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)*$/;
 
 /**
@@ -138,24 +138,27 @@ const _identifierRe = /^[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)*$/;
  * Full expressions use new Function() with a scope proxy.
  */
 function evaluate(scope: Scope, expr: string, proxy?: any): any {
-  // Fast path: plain identifier like "count" or "user.name"
-  if (_identifierRe.test(expr)) {
-    return resolve(scope, expr);
-  }
-
-  // Compile and cache the expression
-  let fn = _exprCache.get(expr);
-  if (!fn) {
+  let cached = _exprCache.get(expr);
+  if (cached === undefined) {
+    // First time seeing this expression — classify and cache
+    if (_identifierRe.test(expr)) {
+      _exprCache.set(expr, null); // mark as plain identifier
+      return resolve(scope, expr);
+    }
     try {
-      fn = new Function('$scope', `with($scope){return(${expr})}`);
+      cached = new Function('$scope', `with($scope){return(${expr})}`);
     } catch (e) {
       console.warn(`[JQC] Invalid expression: "${expr}"`, e);
+      _exprCache.set(expr, null);
       return undefined;
     }
-    _exprCache.set(expr, fn);
+    _exprCache.set(expr, cached);
+    return cached(proxy ?? createScopeProxy(scope));
   }
 
-  return fn(proxy ?? createScopeProxy(scope));
+  // Cached path — no regex, no compilation
+  if (cached === null) return resolve(scope, expr);
+  return cached(proxy ?? createScopeProxy(scope));
 }
 
 /**
@@ -177,11 +180,25 @@ function evaluateStatement(scope: Scope, expr: string, proxy?: any, event?: JQue
   fn(proxy ?? createScopeProxy(scope), event, el);
 }
 
+const _proxyCache = new WeakMap<Scope, any>();
+
 /**
  * Create a Proxy that auto-unwraps Signal/Computed on read and auto-wraps on write.
- * This lets expressions like "count > 0" work without .value.
+ * Cached per scope — one proxy instance shared across all directives.
  */
 function createScopeProxy(scope: Scope, extras?: Record<string, any>): any {
+  if (!extras) {
+    let cached = _proxyCache.get(scope);
+    if (cached) return cached;
+    cached = _buildProxy(scope);
+    _proxyCache.set(scope, cached);
+    return cached;
+  }
+  // With extras (magic props) — can't cache, but rare (only processScope)
+  return _buildProxy(scope, extras);
+}
+
+function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
   return new Proxy(scope, {
     get(target, prop: string) {
       // Symbol or internal — pass through
@@ -716,8 +733,9 @@ function processElRecursive($el: JQuery, scope: Scope, disposeList: Array<() => 
       processor($el, binding, scope, disposeList);
     }
   }
+  const ignoreEls = $el.find('[data-ignore]').toArray();
   $el.find('*').each(function () {
-    if ($(this).is('[data-ignore]') || $(this).parents('[data-ignore]').length > 0) return;
+    if (ignoreEls.some(ig => ig === this || ig.contains(this))) return;
     const childBindings = parseDirectives($(this));
     for (const binding of childBindings) {
       const processor = directives[binding.name];
@@ -852,9 +870,10 @@ export function attach(
   };
 
   processEl($root);
+  // Collect ignore roots once, then check via contains() — O(n×k) where k = ignore count
+  const ignoreEls = $root.find('[data-ignore]').toArray();
   $root.find('*').each(function () {
-    // Skip data-ignore subtrees
-    if ($(this).is('[data-ignore]') || $(this).parents('[data-ignore]').length > 0) return;
+    if (ignoreEls.some(ig => ig === this || ig.contains(this))) return;
     processEl($(this));
   });
 
@@ -1023,11 +1042,13 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   };
 
   processEl($el);
+  // Collect skip roots (data-ignore + nested data-scope) once
+  const skipEls: HTMLElement[] = [];
+  $el.find('[data-ignore], [data-scope]').each((_, skipEl) => {
+    if (skipEl !== el) skipEls.push(skipEl);
+  });
   $el.find('*').each(function () {
-    if ($(this).is('[data-ignore]') || $(this).parents('[data-ignore]').length > 0) return;
-    // Stop at nested data-scope boundaries
-    if ($(this).is('[data-scope]')) return;
-    if ($(this).parents('[data-scope]').not($el).length > 0) return;
+    if (skipEls.some(sk => sk === this || sk.contains(this))) return;
     processEl($(this));
   });
 

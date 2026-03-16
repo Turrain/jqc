@@ -24,6 +24,8 @@
 let _activeEffect: ReactiveEffect | null = null;
 let _batchDepth = 0;
 const _pendingEffects = new Set<ReactiveEffect>();
+// Reusable buffer for _notify snapshots (avoids allocation per signal write)
+const _snapshotBuf: ReactiveEffect[] = new Array(32);
 
 // ─────────────────────────────────────────────
 // Signal<T> — reactive primitive
@@ -76,15 +78,18 @@ export class Signal<T> {
   }
 
   private _notify(): void {
-    // Snapshot subscribers — iteration must not see re-added effects
-    const subs = [...this._subscribers];
-    for (const sub of subs) {
-      if (_batchDepth > 0) {
-        _pendingEffects.add(sub);
-      } else {
-        sub.run();
-      }
+    if (this._subscribers.size === 0) return;
+    if (_batchDepth > 0) {
+      // Batching — just queue, no snapshot needed
+      for (const sub of this._subscribers) _pendingEffects.add(sub);
+      return;
     }
+    // Snapshot into reusable array to avoid allocation when possible
+    // (Set iteration + re-add during run() causes infinite loops without snapshot)
+    const subs = _snapshotBuf.length >= this._subscribers.size ? _snapshotBuf : new Array(this._subscribers.size);
+    let i = 0;
+    for (const sub of this._subscribers) subs[i++] = sub;
+    for (let j = 0; j < i; j++) subs[j].run();
   }
 }
 
