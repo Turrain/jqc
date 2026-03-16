@@ -47,6 +47,14 @@ export interface ThemeTokens {
   [key: string]: string | number;
 }
 
+/** Reactive prop definition for Tier 3 components */
+export interface PropDef {
+  type?: 'string' | 'number' | 'boolean' | 'object' | 'array';
+  default?: any;
+  required?: boolean;
+  validate?: (value: any) => boolean;
+}
+
 /** Event handler — accepts jQuery event objects */
 type JQHandler = (this: HTMLElement, e: JQuery.TriggeredEvent, ...args: any[]) => void;
 
@@ -189,6 +197,74 @@ export class ComponentContext<S extends object> {
           }
           break;
       }
+    });
+  }
+
+  // ── Composables ──
+
+  /**
+   * Use a composable — a function that receives this context
+   * and can register effects, hooks, etc. Everything auto-disposes
+   * when the component is destroyed.
+   *
+   * ```ts
+   * function useLocalStorage<T>(ctx: ComponentContext<any>, key: string, initial: T) {
+   *   const state = ctx.signal(initial);
+   *   ctx.hook('mounted', () => {
+   *     const saved = localStorage.getItem(key);
+   *     if (saved) state.value = JSON.parse(saved);
+   *   });
+   *   ctx.effect(() => localStorage.setItem(key, JSON.stringify(state.value)));
+   *   return state;
+   * }
+   *
+   * setup(ctx) {
+   *   const theme = ctx.use(useLocalStorage);
+   * }
+   * ```
+   */
+  use<T>(composable: (ctx: ComponentContext<S>) => T): T {
+    return composable(this);
+  }
+
+  // ── Reactive Props ──
+
+  private _props: Record<string, Signal<any>> = {};
+
+  /** Reactive props — each prop is a Signal. */
+  get props(): Record<string, Signal<any>> {
+    return this._props;
+  }
+
+  /** @internal — set up props from definition */
+  _initProps(defs: Record<string, PropDef>, initialValues?: Record<string, any>): void {
+    for (const [name, def] of Object.entries(defs)) {
+      let value = initialValues?.[name] ?? def.default;
+      if (def.required && value === undefined) {
+        console.warn(`[JQC:${this.uid}] Required prop "${name}" is missing`);
+      }
+      if (def.validate && value !== undefined && !def.validate(value)) {
+        console.warn(`[JQC:${this.uid}] Prop "${name}" failed validation`);
+        value = def.default;
+      }
+      this._props[name] = signal(value);
+    }
+  }
+
+  // ── CSS Custom Properties ──
+
+  /**
+   * Bind a reactive value to a CSS custom property on the root element.
+   * The property updates automatically when the getter's dependencies change.
+   *
+   * ```ts
+   * ctx.cssVar('--count-color', () => count.value > 10 ? 'red' : 'green');
+   * ctx.cssVar('--progress', () => `${progress.value}%`);
+   * ```
+   */
+  cssVar(name: string, getter: () => string): void {
+    this.effect(() => {
+      this._$root[0].style.setProperty(name, getter());
     });
   }
 
@@ -590,6 +666,8 @@ export interface ComponentInstance<S extends object> {
   destroy(): void;
   /** Subscribe to custom component events */
   on(event: string, fn: (...args: any[]) => void): () => void;
+  /** Update reactive props externally */
+  setProps(patch: Record<string, any>): void;
 }
 
 export interface ComponentDefinition<S extends object> {
@@ -635,6 +713,8 @@ export interface SignalComponentOptions<S extends object> {
   setup: (ctx: ComponentContext<S>) => void;
   /** Optional middleware */
   middleware?: Middleware<S>[];
+  /** Reactive props definition */
+  props?: Record<string, PropDef>;
 }
 
 /**
@@ -698,6 +778,11 @@ export function define<S extends object = {}>(
         for (const mw of options.middleware) mw.beforeSetup?.(ctx);
       }
 
+      // Initialize reactive props
+      if (options.props) {
+        ctx._initProps(options.props, initialProps as Record<string, any>);
+      }
+
       ctx._runHook('beforeMount');
 
       // Render phase — three modes
@@ -738,6 +823,12 @@ export function define<S extends object = {}>(
         getState: () => ({} as S),
         destroy: () => ctx._destroy(),
         on: (event, fn) => ctx.listen(event, fn),
+        setProps: (patch: Record<string, any>) => {
+          for (const [key, value] of Object.entries(patch)) {
+            const prop = ctx.props[key];
+            if (prop) prop.value = value;
+          }
+        },
       };
     },
   };
@@ -810,6 +901,12 @@ export function defineTemplate<S extends object>(
         getState: () => ctx.state,
         destroy: () => ctx._destroy(),
         on: (event, fn) => ctx.listen(event, fn),
+        setProps: (patch: Record<string, any>) => {
+          for (const [key, value] of Object.entries(patch)) {
+            const prop = ctx.props[key];
+            if (prop) prop.value = value;
+          }
+        },
       };
     },
   };
@@ -926,6 +1023,90 @@ function createStyled<S extends object, Slots extends Record<string, any>>(
         },
         middleware: [...(headless.middleware ?? []), ...(config.middleware ?? [])],
       }).mount($root, initialProps);
+    },
+  };
+}
+
+// ─────────────────────────────────────────────
+// defineAsync — Lazy Component Loading
+// ─────────────────────────────────────────────
+
+export interface AsyncComponentOptions {
+  /** Loader function that returns a Promise resolving to a ComponentDefinition */
+  loader: () => Promise<ComponentDefinition<any>>;
+  /** Optional: render loading state HTML */
+  loading?: () => string;
+  /** Optional: render error state HTML */
+  error?: (err: Error) => string;
+  /** Optional: timeout in ms before showing error (default: 30000) */
+  timeout?: number;
+}
+
+/**
+ * Define a lazily-loaded component.
+ *
+ * ```ts
+ * const HeavyEditor = defineAsync({
+ *   loader: () => import('./editor').then(m => m.Editor),
+ *   loading: () => '<div class="skeleton">Loading...</div>',
+ *   error: (err) => `<div class="error">Failed: ${err.message}</div>`,
+ *   timeout: 5000,
+ * });
+ *
+ * HeavyEditor.mount($('#editor'));
+ * ```
+ */
+export function defineAsync(options: AsyncComponentOptions): ComponentDefinition<{}> {
+  return {
+    name: `async-${++_uidSeq}`,
+    mount($root, initialProps) {
+      const ctx = new ComponentContext<{}>($root, uid('async'));
+
+      if (options.loading) {
+        $root.html(options.loading());
+      }
+
+      let timedOut = false;
+      let mounted: ComponentInstance<any> | null = null;
+
+      const timeoutMs = options.timeout ?? 30000;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (!mounted && options.error) {
+          $root.html(options.error(new Error('Component load timed out')));
+        }
+      }, timeoutMs);
+
+      options.loader().then(
+        (def) => {
+          clearTimeout(timer);
+          if (timedOut) return;
+          $root.empty();
+          mounted = def.mount($root, initialProps);
+        },
+        (err) => {
+          clearTimeout(timer);
+          if (timedOut) return;
+          const error = err instanceof Error ? err : new Error(String(err));
+          if (options.error) {
+            $root.html(options.error(error));
+          } else {
+            console.error(`[JQC] Async component failed to load:`, error);
+          }
+        },
+      );
+
+      return {
+        ctx,
+        getState: () => ({} as {}),
+        destroy: () => {
+          clearTimeout(timer);
+          mounted?.destroy();
+          ctx._destroy();
+        },
+        on: (event, fn) => ctx.listen(event, fn),
+        setProps: (patch) => mounted?.setProps?.(patch),
+      };
     },
   };
 }
