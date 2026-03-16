@@ -1,12 +1,11 @@
 /**
  * JQC Reactivity — Signal-based fine-grained reactivity.
  *
- * Optimized for: minimal allocation, fast propagation, lazy computed.
- *
- * Architecture:
- *   - Signals use arrays (not Sets) for subscribers — faster for small lists
- *   - Effects use epoch-based dep tracking — skip clear+re-add when deps unchanged
- *   - Computed is purely lazy (no internal effect) — version-based staleness
+ * Architecture (v3 — optimized):
+ *   - Doubly-linked node list between signals and effects (O(1) add/remove)
+ *   - No arrays, no Sets, no allocation on steady-state updates
+ *   - Computed is purely lazy with version-based staleness
+ *   - Batch uses intrusive linked list (zero allocation)
  */
 
 // ─────────────────────────────────────────────
@@ -15,17 +14,72 @@
 
 let _activeEffect: ReactiveEffect | null = null;
 let _batchDepth = 0;
-let _pendingHead: ReactiveEffect | null = null; // linked list for batch queue
+let _pendingHead: ReactiveEffect | null = null;
+const _notifyBuf: ReactiveEffect[] = []; // reusable snapshot buffer
 
 // ─────────────────────────────────────────────
-// Signal<T> — reactive primitive
+// Link node — connects a Signal ↔ Effect
+// ─────────────────────────────────────────────
+
+interface Link {
+  sig: Signal<any>;
+  eff: ReactiveEffect;
+  // Signal's subscriber list (doubly linked)
+  prevSub: Link | null;
+  nextSub: Link | null;
+  // Effect's dependency list (doubly linked)
+  prevDep: Link | null;
+  nextDep: Link | null;
+  // Epoch stamp for stale detection
+  epoch: number;
+}
+
+// Link pool — avoid allocation in steady state
+let _linkPool: Link | null = null;
+let _linkPoolSize = 0;
+const _LINK_POOL_MAX = 256;
+
+function _allocLink(sig: Signal<any>, eff: ReactiveEffect, epoch: number): Link {
+  if (_linkPool) {
+    const link = _linkPool;
+    _linkPool = link.nextDep; // reuse nextDep as pool chain
+    _linkPoolSize--;
+    link.sig = sig;
+    link.eff = eff;
+    link.prevSub = null;
+    link.nextSub = null;
+    link.prevDep = null;
+    link.nextDep = null;
+    link.epoch = epoch;
+    return link;
+  }
+  return { sig, eff, prevSub: null, nextSub: null, prevDep: null, nextDep: null, epoch };
+}
+
+function _freeLink(link: Link): void {
+  link.sig = null!;
+  link.eff = null!;
+  link.prevSub = null;
+  link.nextSub = null;
+  link.prevDep = null;
+  if (_linkPoolSize < _LINK_POOL_MAX) {
+    link.nextDep = _linkPool;
+    _linkPool = link;
+    _linkPoolSize++;
+  } else {
+    link.nextDep = null;
+  }
+}
+
+// ─────────────────────────────────────────────
+// Signal<T>
 // ─────────────────────────────────────────────
 
 export class Signal<T> {
   _value: T;
-  _subs: ReactiveEffect[] = [];
-  _subsTail = 0; // actual length (avoids .length realloc)
   _version = 0;
+  _subsHead: Link | null = null;
+  _subsTail: Link | null = null;
   private _equals: (a: T, b: T) => boolean;
 
   constructor(value: T, equals?: (a: T, b: T) => boolean) {
@@ -34,7 +88,7 @@ export class Signal<T> {
   }
 
   get value(): T {
-    if (_activeEffect) _trackDep(this, _activeEffect);
+    if (_activeEffect) _track(this, _activeEffect);
     return this._value;
   }
 
@@ -42,7 +96,7 @@ export class Signal<T> {
     if (this._equals(this._value, next)) return;
     this._value = next;
     this._version++;
-    _notify(this);
+    _propagate(this);
   }
 
   update(fn: (prev: T) => T): void {
@@ -54,100 +108,141 @@ export class Signal<T> {
   }
 
   get subscriberCount(): number {
-    return this._subsTail;
+    let n = 0;
+    let link = this._subsHead;
+    while (link) { n++; link = link.nextSub; }
+    return n;
   }
 
   /** @internal */
   _removeSubscriber(effect: ReactiveEffect): void {
-    const idx = this._subs.indexOf(effect);
-    if (idx >= 0) {
-      // Swap with last and shrink
-      this._subsTail--;
-      if (idx < this._subsTail) {
-        this._subs[idx] = this._subs[this._subsTail];
+    // Walk subscriber list to find the link
+    let link = this._subsHead;
+    while (link) {
+      if (link.eff === effect) {
+        _unlinkSub(this, link);
+        _freeLink(link);
+        return;
       }
-      this._subs[this._subsTail] = null!;
+      link = link.nextSub;
     }
   }
 }
 
-// Fast subscriber tracking
-function _trackDep(sig: Signal<any>, eff: ReactiveEffect): void {
-  const deps = eff._deps;
-  const epochs = eff._depEpochs;
-  const epoch = eff._epoch;
+// ── Tracking ──
 
-  // Search existing deps — if found, just update epoch stamp
-  for (let i = eff._depsTail - 1; i >= 0; i--) {
-    if (deps[i] === sig) {
-      epochs[i] = epoch; // mark as seen this epoch
+function _track(sig: Signal<any>, eff: ReactiveEffect): void {
+  // O(1) duplicate check: each effect stores a cursor that walks its dep list
+  // sequentially. If deps are read in the same order (common case), cursor
+  // always points to the right node — zero searching.
+  const cursor = eff._trackCursor;
+  if (cursor && cursor.sig === sig) {
+    cursor.epoch = eff._epoch;
+    eff._trackCursor = cursor.nextDep;
+    return;
+  }
+
+  // Cursor miss — search remaining deps (rare: only when dep order changes)
+  let link = cursor;
+  while (link) {
+    if (link.sig === sig) {
+      link.epoch = eff._epoch;
       return;
     }
+    link = link.nextDep;
   }
 
-  // New dep — add to effect's dep list
-  if (eff._depsTail >= deps.length) {
-    deps.push(sig);
-    epochs.push(epoch);
-  } else {
-    deps[eff._depsTail] = sig;
-    epochs[eff._depsTail] = epoch;
-  }
-  eff._depsTail++;
+  // Genuinely new dep — allocate link
+  const node = _allocLink(sig, eff, eff._epoch);
 
-  // Add effect to signal's subscriber list (only for genuinely new deps)
-  if (sig._subsTail >= sig._subs.length) {
-    sig._subs.push(eff);
+  // Append to effect's dep list
+  if (eff._depsTail) {
+    eff._depsTail.nextDep = node;
+    node.prevDep = eff._depsTail;
   } else {
-    sig._subs[sig._subsTail] = eff;
+    eff._depsHead = node;
   }
-  sig._subsTail++;
+  eff._depsTail = node;
+
+  // Append to signal's subscriber list
+  if (sig._subsTail) {
+    sig._subsTail.nextSub = node;
+    node.prevSub = sig._subsTail;
+  } else {
+    sig._subsHead = node;
+  }
+  sig._subsTail = node;
 }
 
-// Notification
-function _notify(sig: Signal<any>): void {
-  const len = sig._subsTail;
-  if (len === 0) return;
+function _unlinkSub(sig: Signal<any>, link: Link): void {
+  if (link.prevSub) link.prevSub.nextSub = link.nextSub;
+  else sig._subsHead = link.nextSub;
+  if (link.nextSub) link.nextSub.prevSub = link.prevSub;
+  else sig._subsTail = link.prevSub;
+}
+
+function _unlinkDep(eff: ReactiveEffect, link: Link): void {
+  if (link.prevDep) link.prevDep.nextDep = link.nextDep;
+  else eff._depsHead = link.nextDep;
+  if (link.nextDep) link.nextDep.prevDep = link.prevDep;
+  else eff._depsTail = link.nextDep ? null : link.prevDep;
+}
+
+// ── Propagation ──
+
+function _propagate(sig: Signal<any>): void {
+  if (!sig._subsHead) return;
 
   if (_batchDepth > 0) {
-    for (let i = 0; i < len; i++) {
-      const eff = sig._subs[i];
+    let link = sig._subsHead;
+    while (link) {
+      const eff = link.eff;
       if (!eff._queued) {
         eff._queued = true;
         eff._nextQueued = _pendingHead;
         _pendingHead = eff;
       }
+      link = link.nextSub;
     }
     return;
   }
 
-  // Snapshot into stack-local — safe against re-entrant modification
-  // Copy only the slice we need
-  const snapshot = sig._subs.slice(0, len);
-  for (let i = 0; i < len; i++) snapshot[i].run();
+  // Single subscriber fast path (very common — no allocation)
+  let link = sig._subsHead;
+  if (link && !link.nextSub) {
+    link.eff.run();
+    return;
+  }
+  // Multiple subscribers — snapshot into reusable buffer
+  let count = 0;
+  while (link) {
+    if (count >= _notifyBuf.length) _notifyBuf.push(link.eff);
+    else _notifyBuf[count] = link.eff;
+    count++;
+    link = link.nextSub;
+  }
+  for (let i = 0; i < count; i++) _notifyBuf[i].run();
 }
 
 // ─────────────────────────────────────────────
-// Computed<T> — lazy derived value (no internal effect)
+// Computed<T> — lazy, version-based
 // ─────────────────────────────────────────────
 
 export class Computed<T> extends Signal<T> {
   private _fn: () => T;
   private _dirty = true;
-  // The computed acts as its own "effect" for dep tracking
-  private _trackEffect: ReactiveEffect;
+  private _tracker: ReactiveEffect;
 
   constructor(fn: () => T, equals?: (a: T, b: T) => boolean) {
     super(undefined as T, equals);
     this._fn = fn;
-    // Lightweight effect just for tracking deps — never runs on its own
-    this._trackEffect = new ReactiveEffect(() => {});
-    this._trackEffect._isComputedTracker = true;
-    this._trackEffect._computed = this;
+    this._tracker = new ReactiveEffect(() => {});
+    this._tracker._flags |= _FLAG_COMPUTED;
+    this._tracker._ownerComputed = this;
   }
 
   override get value(): T {
-    if (_activeEffect) _trackDep(this, _activeEffect);
+    if (_activeEffect) _track(this, _activeEffect);
     if (this._dirty) this._recompute();
     return this._value;
   }
@@ -165,59 +260,67 @@ export class Computed<T> extends Signal<T> {
     if (this._dirty) return;
     this._dirty = true;
     this._version++;
-    _notify(this);
+    _propagate(this);
   }
 
   private _recompute(): void {
     const prev = _activeEffect;
-    _activeEffect = this._trackEffect;
-    this._trackEffect._beginRun();
+    _activeEffect = this._tracker;
+    this._tracker._epoch++;
+    this._tracker._trackCursor = this._tracker._depsHead;
     try {
       this._value = this._fn();
     } finally {
-      this._trackEffect._endRun();
+      _cleanStale(this._tracker);
       _activeEffect = prev;
     }
     this._dirty = false;
   }
 
   dispose(): void {
-    this._trackEffect.dispose();
+    this._tracker.dispose();
   }
 }
 
 // ─────────────────────────────────────────────
-// ReactiveEffect — side effect with auto-tracking
+// ReactiveEffect
 // ─────────────────────────────────────────────
+
+const _FLAG_COMPUTED = 1;
 
 export class ReactiveEffect {
   private _fn: () => void | (() => void);
   private _cleanupFn: (() => void) | null = null;
   private _active = true;
   private _running = false;
+  _flags = 0;
+  _ownerComputed: Computed<any> | null = null;
 
-  // Dep tracking — epoch-based
-  _deps: Signal<any>[] = [];
-  _depEpochs: number[] = [];
-  _depsTail = 0;
+  // Dep tracking
+  _depsHead: Link | null = null;
+  _depsTail: Link | null = null;
+  _trackCursor: Link | null = null; // sequential cursor for O(1) _track
   _epoch = 0;
 
-  // Batch queue (intrusive linked list)
+  // Batch queue
   _queued = false;
   _nextQueued: ReactiveEffect | null = null;
 
-  // Computed support
-  _isComputedTracker = false;
-  _computed: Computed<any> | null = null;
-
-  // Compat: expose as Set-like for external code
-  get dependencies(): { add: Function; clear: Function; size: number;[Symbol.iterator]: Function } {
+  // Compat shim
+  get dependencies(): { add: Function; clear: Function; size: number; [Symbol.iterator]: Function } {
     const self = this;
     return {
-      get size() { return self._depsTail; },
-      add(sig: Signal<any>) { _trackDep(sig, self); },
-      clear() { self._clearDeps(); },
-      *[Symbol.iterator]() { for (let i = 0; i < self._depsTail; i++) yield self._deps[i]; },
+      get size() {
+        let n = 0; let l = self._depsHead;
+        while (l) { n++; l = l.nextDep; }
+        return n;
+      },
+      add(sig: Signal<any>) { _track(sig, self); },
+      clear() { _clearAllDeps(self); },
+      *[Symbol.iterator]() {
+        let l = self._depsHead;
+        while (l) { yield l.sig; l = l.nextDep; }
+      },
     };
   }
 
@@ -228,9 +331,9 @@ export class ReactiveEffect {
   run(): void {
     if (!this._active || this._running) return;
 
-    // Computed tracker effects → mark computed dirty instead
-    if (this._isComputedTracker && this._computed) {
-      this._computed._markDirty();
+    // Computed tracker → just mark dirty
+    if ((this._flags & _FLAG_COMPUTED) && this._ownerComputed) {
+      this._ownerComputed._markDirty();
       return;
     }
 
@@ -239,7 +342,8 @@ export class ReactiveEffect {
 
     const prev = _activeEffect;
     _activeEffect = this;
-    this._beginRun();
+    this._epoch++;
+    this._trackCursor = this._depsHead; // reset cursor for sequential O(1) tracking
 
     try {
       const result = this._fn();
@@ -247,48 +351,10 @@ export class ReactiveEffect {
         this._cleanupFn = result;
       }
     } finally {
-      this._endRun();
+      _cleanStale(this);
       _activeEffect = prev;
       this._running = false;
     }
-  }
-
-  /** @internal — start a new tracking epoch */
-  _beginRun(): void {
-    this._epoch++;
-    // Don't reset _depsTail — _trackDep searches existing deps by epoch
-    // _endRun will compact and remove stale deps
-  }
-
-  /** @internal — end tracking, remove stale deps */
-  _endRun(): void {
-    // Remove deps that weren't seen this epoch
-    const deps = this._deps;
-    const epochs = this._depEpochs;
-    const epoch = this._epoch;
-    let writeIdx = 0;
-
-    for (let i = 0; i < this._depsTail; i++) {
-      if (epochs[i] === epoch) {
-        // Keep this dep
-        if (writeIdx !== i) {
-          deps[writeIdx] = deps[i];
-          epochs[writeIdx] = epochs[i];
-        }
-        writeIdx++;
-      } else {
-        // Stale dep — unsubscribe
-        deps[i]._removeSubscriber(this);
-      }
-    }
-    this._depsTail = writeIdx;
-  }
-
-  _clearDeps(): void {
-    for (let i = 0; i < this._depsTail; i++) {
-      this._deps[i]._removeSubscriber(this);
-    }
-    this._depsTail = 0;
   }
 
   cleanup(): void {
@@ -299,13 +365,48 @@ export class ReactiveEffect {
   dispose(): void {
     this._active = false;
     this.cleanup();
-    this._clearDeps();
+    _clearAllDeps(this);
     this._queued = false;
   }
 }
 
+// Remove deps that weren't refreshed this epoch
+function _cleanStale(eff: ReactiveEffect): void {
+  let link = eff._depsHead;
+  let prev: Link | null = null;
+  const epoch = eff._epoch;
+  while (link) {
+    const next = link.nextDep;
+    if (link.epoch !== epoch) {
+      // Stale — unlink from signal and effect
+      _unlinkSub(link.sig, link);
+      // Unlink from effect's dep chain
+      if (prev) prev.nextDep = next;
+      else eff._depsHead = next;
+      if (next) next.prevDep = prev;
+      else eff._depsTail = prev;
+      _freeLink(link);
+    } else {
+      prev = link;
+    }
+    link = next;
+  }
+}
+
+function _clearAllDeps(eff: ReactiveEffect): void {
+  let link = eff._depsHead;
+  while (link) {
+    const next = link.nextDep;
+    _unlinkSub(link.sig, link);
+    _freeLink(link);
+    link = next;
+  }
+  eff._depsHead = null;
+  eff._depsTail = null;
+}
+
 // ─────────────────────────────────────────────
-// Public API — factory functions
+// Public API
 // ─────────────────────────────────────────────
 
 export function signal<T>(value: T, equals?: (a: T, b: T) => boolean): Signal<T> {
@@ -345,31 +446,24 @@ export function batch(fn: () => void): void {
 export function untracked<T>(fn: () => T): T {
   const prev = _activeEffect;
   _activeEffect = null;
-  try {
-    return fn();
-  } finally {
-    _activeEffect = prev;
-  }
+  try { return fn(); }
+  finally { _activeEffect = prev; }
 }
 
 // ─────────────────────────────────────────────
-// nextTick()
+// nextTick / watch
 // ─────────────────────────────────────────────
 
 let _tickPromise: Promise<void> | null = null;
 
 export function nextTick(): Promise<void> {
   if (!_tickPromise) {
-    _tickPromise = new Promise<void>(resolve => {
-      queueMicrotask(() => { resolve(); _tickPromise = null; });
+    _tickPromise = new Promise<void>(r => {
+      queueMicrotask(() => { r(); _tickPromise = null; });
     });
   }
   return _tickPromise;
 }
-
-// ─────────────────────────────────────────────
-// watch()
-// ─────────────────────────────────────────────
 
 export interface WatchOptions {
   immediate?: boolean;
@@ -393,39 +487,36 @@ export function watch(
 ): () => void {
   const isMulti = Array.isArray(source);
   const sources = isMulti ? source : [source];
-
   const getValues = (): any[] => sources.map(s =>
     s instanceof Signal ? s.value : (s as () => any)()
   );
 
-  let oldValues: any[] = getValues().map(v => v);
+  let oldValues = getValues().slice();
   let initialized = false;
   let disposed = false;
 
   const dispose = effect(() => {
-    const newValues = getValues();
-
+    const nv = getValues();
     if (!initialized) {
       initialized = true;
       if (options?.immediate) {
-        callback(isMulti ? newValues : newValues[0], isMulti ? oldValues : oldValues[0]);
+        callback(isMulti ? nv : nv[0], isMulti ? oldValues : oldValues[0]);
         if (options?.once) queueMicrotask(() => stop());
       }
-      oldValues = newValues.map(v => v);
+      oldValues = nv.slice();
       return;
     }
-
-    const changed = newValues.some((v, i) => !Object.is(v, oldValues[i]));
+    let changed = false;
+    for (let i = 0; i < nv.length; i++) {
+      if (!Object.is(nv[i], oldValues[i])) { changed = true; break; }
+    }
     if (!changed) return;
-
-    const prevValues = oldValues;
-    oldValues = newValues.map(v => v);
-    callback(isMulti ? newValues : newValues[0], isMulti ? prevValues : prevValues[0]);
+    const pv = oldValues;
+    oldValues = nv.slice();
+    callback(isMulti ? nv : nv[0], isMulti ? pv : pv[0]);
     if (options?.once) queueMicrotask(() => stop());
   });
 
-  function stop() {
-    if (!disposed) { disposed = true; dispose(); }
-  }
+  function stop() { if (!disposed) { disposed = true; dispose(); } }
   return stop;
 }
