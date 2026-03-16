@@ -84,12 +84,20 @@ interface DirectiveBinding {
  * If it's a raw value, returns it directly.
  * Supports dot notation: "user.name" → scope.user.value.name
  */
+/** Property names blocked in dot-path resolution (prototype chain escape prevention) */
+const _blockedResolveProps = new Set([
+  'constructor', '__proto__', 'prototype',
+  '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+]);
+
 function resolve(scope: Scope, expr: string): any {
   const parts = expr.split('.');
   let current: any = scope;
 
   for (const part of parts) {
     if (current == null) return undefined;
+    // Block dangerous property traversal
+    if (_blockedResolveProps.has(part)) return undefined;
     current = current[part];
     // Unwrap signals/computeds at each level
     if (current instanceof Signal || current instanceof Computed) {
@@ -110,6 +118,7 @@ function resolveMethod(scope: Scope, expr: string): ((...args: any[]) => any) | 
   for (let i = 0; i < parts.length; i++) {
     if (current == null) return undefined;
     const part = parts[i];
+    if (_blockedResolveProps.has(part)) return undefined;
 
     if (i < parts.length - 1) {
       current = current[part];
@@ -126,24 +135,185 @@ function resolveMethod(scope: Scope, expr: string): ((...args: any[]) => any) | 
 }
 
 // ─────────────────────────────────────────────
-// Expression evaluation (Alpine.js-style)
+// Expression evaluation — AST-validated sandbox
 // ─────────────────────────────────────────────
+
+import * as acorn from 'acorn';
 
 const _exprCache = new Map<string, Function | null>(); // null = plain identifier
 const _identifierRe = /^[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)*$/;
 
+// ── Layer 1: AST validation — only allow safe node types ──
+
+/** Property names that must never be accessed (blocks all prototype chain escapes) */
+const _dangerousProps = new Set([
+  'constructor', '__proto__', 'prototype',
+  '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+]);
+
+/** Global identifiers that are always blocked */
+const _dangerousGlobals = new Set([
+  'eval', 'Function', 'globalThis', 'window', 'self', 'global',
+  'document', 'fetch', 'XMLHttpRequest', 'WebSocket',
+  'importScripts', 'process', 'require', 'module', 'exports',
+  'setTimeout', 'setInterval', 'requestAnimationFrame',
+  'localStorage', 'sessionStorage', 'indexedDB',
+  'navigator', 'location', 'history', 'alert', 'confirm', 'prompt',
+  'Proxy', 'Reflect',
+]);
+
+/**
+ * Validate an AST node tree. Returns false if any unsafe pattern is found.
+ * This catches everything regex misses: runtime string concat for property
+ * names, computed property access, import(), generators, async, etc.
+ */
+function _validateNode(node: acorn.AnyNode): boolean {
+  switch (node.type) {
+    // ── Always safe ──
+    case 'Literal':
+    case 'Identifier':
+      // Block dangerous global names
+      if (node.type === 'Identifier' && _dangerousGlobals.has((node as any).name)) return false;
+      return true;
+
+    case 'TemplateLiteral':
+      return (node as any).expressions.every(_validateNode);
+
+    // ── Expressions ──
+    case 'BinaryExpression':
+    case 'LogicalExpression':
+      return _validateNode((node as any).left) && _validateNode((node as any).right);
+
+    case 'UnaryExpression':
+      return _validateNode((node as any).argument);
+
+    case 'ConditionalExpression':
+      return _validateNode((node as any).test) && _validateNode((node as any).consequent) && _validateNode((node as any).alternate);
+
+    case 'MemberExpression': {
+      const mem = node as any;
+      // BLOCK computed property access: obj[expr] — this is how attackers bypass
+      // property name checks via runtime string building: obj['const'+'ructor']
+      if (mem.computed) {
+        // Allow ONLY numeric literal indexes: arr[0], arr[42]
+        if (mem.property.type === 'Literal' && typeof mem.property.value === 'number') {
+          return _validateNode(mem.object);
+        }
+        return false;
+      }
+      // Static property access: block dangerous names
+      if (mem.property.type === 'Identifier' && _dangerousProps.has(mem.property.name)) return false;
+      return _validateNode(mem.object);
+    }
+
+    case 'CallExpression': {
+      const call = node as any;
+      // Block import()
+      if (call.callee.type === 'ImportExpression' || (call.callee.type === 'Identifier' && call.callee.name === 'import')) return false;
+      return _validateNode(call.callee) && call.arguments.every(_validateNode);
+    }
+
+    case 'ArrayExpression':
+      return (node as any).elements.every((el: any) => !el || _validateNode(el));
+
+    case 'ObjectExpression':
+      return (node as any).properties.every((p: any) => {
+        if (p.type === 'SpreadElement') return _validateNode(p.argument);
+        // Block computed keys in object literals
+        if (p.computed) return false;
+        // Block dangerous property names in object literals
+        if (p.key.type === 'Identifier' && _dangerousProps.has(p.key.name)) return false;
+        return _validateNode(p.value);
+      });
+
+    case 'SpreadElement':
+      return _validateNode((node as any).argument);
+
+    case 'ArrowFunctionExpression':
+      return false; // Block arrow functions — no lambda creation in expressions
+
+    case 'FunctionExpression':
+    case 'FunctionDeclaration':
+      return false; // Block function creation
+
+    case 'ClassExpression':
+    case 'ClassDeclaration':
+      return false; // Block class creation
+
+    // ── Statements (for evaluateStatement) ──
+    case 'ExpressionStatement':
+      return _validateNode((node as any).expression);
+
+    case 'AssignmentExpression':
+      return _validateNode((node as any).left) && _validateNode((node as any).right);
+
+    case 'UpdateExpression':
+      return _validateNode((node as any).argument);
+
+    case 'SequenceExpression':
+      return (node as any).expressions.every(_validateNode);
+
+    case 'Program':
+      return (node as any).body.every(_validateNode);
+
+    // ── Block everything else ──
+    // This includes: ImportExpression, YieldExpression, AwaitExpression,
+    // NewExpression, TaggedTemplateExpression, MetaProperty, ChainExpression
+    // with unsafe patterns, ForStatement, WhileStatement, etc.
+    default:
+      return false;
+  }
+}
+
+/**
+ * Parse and validate an expression. Returns true only if the AST
+ * contains no dangerous patterns. Cached per expression string.
+ */
+const _safetyCache = new Map<string, boolean>();
+
+function _isSafeExpr(expr: string, isStatement = false): boolean {
+  const key = isStatement ? `__s__${expr}` : expr;
+  let result = _safetyCache.get(key);
+  if (result !== undefined) return result;
+
+  try {
+    const ast = acorn.parse(
+      isStatement ? expr : `(${expr})`,
+      { ecmaVersion: 2020, sourceType: 'script' },
+    );
+    result = _validateNode(ast);
+  } catch {
+    result = false; // parse error = not safe
+  }
+
+  if (!result) console.warn(`[JQC] Blocked unsafe expression: "${expr}"`);
+  _safetyCache.set(key, result);
+  return result;
+}
+
 /**
  * Evaluate a JavaScript expression against a reactive scope.
  * Fast-paths plain identifiers (backward compatible).
- * Full expressions use new Function() with a scope proxy.
+ *
+ * Security: 3-layer defense
+ *   Layer 1 — AST validation: parse expression, walk tree, reject unsafe node types.
+ *             Catches runtime string concat, computed property access, import(),
+ *             function creation, generators, async, new expressions.
+ *   Layer 2 — Scope proxy: blocks dangerous property names, traps all lookups,
+ *             whitelists safe globals only.
+ *   Layer 3 — Return value wrapping: objects from scope are wrapped in defensive
+ *             proxies that block prototype chain walking.
  */
 function evaluate(scope: Scope, expr: string, proxy?: any): any {
   let cached = _exprCache.get(expr);
   if (cached === undefined) {
-    // First time seeing this expression — classify and cache
     if (_identifierRe.test(expr)) {
-      _exprCache.set(expr, null); // mark as plain identifier
+      _exprCache.set(expr, null);
       return resolve(scope, expr);
+    }
+    if (!_isSafeExpr(expr)) {
+      _exprCache.set(expr, null);
+      return undefined;
     }
     try {
       cached = new Function('$scope', `with($scope){return(${expr})}`);
@@ -155,20 +325,18 @@ function evaluate(scope: Scope, expr: string, proxy?: any): any {
     _exprCache.set(expr, cached);
     return cached(proxy ?? createScopeProxy(scope));
   }
-
-  // Cached path — no regex, no compilation
   if (cached === null) return resolve(scope, expr);
   return cached(proxy ?? createScopeProxy(scope));
 }
 
 /**
  * Evaluate an expression as a statement (for event handlers).
- * Allows assignments like "count = count + 1".
  */
 function evaluateStatement(scope: Scope, expr: string, proxy?: any, event?: JQuery.Event, el?: HTMLElement): void {
   const key = `__stmt__${expr}`;
   let fn = _exprCache.get(key);
   if (!fn) {
+    if (!_isSafeExpr(expr, true)) return;
     try {
       fn = new Function('$scope', '$event', '$el', `with($scope){${expr}}`);
     } catch (e) {
@@ -198,6 +366,8 @@ function createScopeProxy(scope: Scope, extras?: Record<string, any>): any {
   return _buildProxy(scope, extras);
 }
 
+// ── Layer 2: Proxy-level defense ──
+
 // Globals that expressions are allowed to access (safe, side-effect-free)
 const _allowedGlobals = new Set([
   'undefined', 'null', 'true', 'false', 'NaN', 'Infinity',
@@ -208,25 +378,98 @@ const _allowedGlobals = new Set([
   'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent',
 ]);
 
+// Property names that must never be resolved — blocks prototype chain escapes
+const _blockedProps = new Set([
+  'constructor', '__proto__', 'prototype',
+  '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+  'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+  'toLocaleString', 'valueOf', 'toString',
+]);
+
+/**
+ * Wrap a value returned from scope to prevent prototype chain walking.
+ * Objects and functions get a defensive proxy; primitives pass through.
+ */
+function _safeWrap(val: any): any {
+  if (val === null || val === undefined) return val;
+  const t = typeof val;
+  if (t !== 'object' && t !== 'function') return val;
+  // Arrays: allow index access and safe methods, block prototype escape
+  if (Array.isArray(val)) return _wrapArray(val);
+  // Objects: wrap with property blocker
+  return _wrapObject(val);
+}
+
+function _wrapObject(obj: any): any {
+  return new Proxy(obj, {
+    get(target, prop: string) {
+      if (typeof prop === 'symbol') return target[prop];
+      if (_blockedProps.has(prop)) return undefined;
+      const val = target[prop];
+      // Recursively wrap nested objects
+      if (val !== null && typeof val === 'object') return _safeWrap(val);
+      return val;
+    },
+  });
+}
+
+const _safeArrayMethods = new Set([
+  'length', 'at', 'concat', 'entries', 'every', 'filter', 'find', 'findIndex',
+  'flat', 'flatMap', 'forEach', 'includes', 'indexOf', 'join', 'keys',
+  'lastIndexOf', 'map', 'reduce', 'reduceRight', 'reverse', 'slice',
+  'some', 'sort', 'splice', 'values', 'push', 'pop', 'shift', 'unshift',
+]);
+
+function _wrapArray(arr: any[]): any {
+  return new Proxy(arr, {
+    get(target, prop: string) {
+      if (typeof prop === 'symbol') return target[prop];
+      if (_blockedProps.has(prop)) return undefined;
+      // Allow numeric indices
+      const idx = Number(prop);
+      if (!isNaN(idx)) {
+        const val = target[idx];
+        if (val !== null && typeof val === 'object') return _safeWrap(val);
+        return val;
+      }
+      // Allow safe array methods and length
+      if (_safeArrayMethods.has(prop)) return target[prop];
+      return undefined;
+    },
+  });
+}
+
 function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
   return new Proxy(scope, {
     get(target, prop: string) {
       // Symbol or internal — pass through
       if (typeof prop === 'symbol') return (target as any)[prop];
+      // Layer 2: block dangerous property names
+      if (_blockedProps.has(prop)) return undefined;
       // Magic properties
       if (extras && prop in extras) return extras[prop];
-      // Scope properties — unwrap signals
+      // Scope properties — unwrap signals, wrap objects for safety
       if (prop in target) {
         const val = target[prop];
-        if (val instanceof Signal || val instanceof Computed) return val.value;
+        if (val instanceof Signal || val instanceof Computed) {
+          const unwrapped = val.value;
+          // Wrap objects to prevent .constructor chain escape
+          if (unwrapped !== null && typeof unwrapped === 'object') return _safeWrap(unwrapped);
+          return unwrapped;
+        }
+        // Functions are returned as-is (scope methods)
+        if (typeof val === 'function') return val;
+        // Wrap plain objects
+        if (val !== null && typeof val === 'object') return _safeWrap(val);
         return val;
       }
       // Allowed globals (Math, JSON, console, etc.)
       if (_allowedGlobals.has(prop)) return (globalThis as any)[prop];
-      // Block everything else (window, document, fetch, XMLHttpRequest, etc.)
+      // Block everything else
       return undefined;
     },
     set(target, prop: string, value) {
+      if (_blockedProps.has(prop)) return false; // reject dangerous sets
       const existing = target[prop];
       if (existing instanceof Signal && !(existing instanceof Computed)) {
         existing.value = value;
@@ -237,7 +480,6 @@ function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
     },
     has(_target, prop) {
       // Trap ALL property lookups inside with() — forces them through get()
-      // This prevents expressions from accessing global scope directly
       if (typeof prop === 'symbol') return false;
       return true;
     },

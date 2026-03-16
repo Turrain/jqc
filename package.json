@@ -24,6 +24,7 @@
     "vitest": "^4.1.0"
   },
   "dependencies": {
+    "acorn": "^8.16.0",
     "jquery": "^4.0.0"
   }
 }
