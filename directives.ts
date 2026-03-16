@@ -45,7 +45,7 @@
  * Knockout.js (data-bind), Vue (v-bind, v-on)
  */
 
-import { Signal, Computed, effect, type ReactiveEffect } from './reactivity';
+import { Signal, Computed, signal, effect, type ReactiveEffect } from './reactivity';
 import { type ComponentContext } from './core';
 
 // ─────────────────────────────────────────────
@@ -126,46 +126,194 @@ function resolveMethod(scope: Scope, expr: string): ((...args: any[]) => any) | 
 }
 
 // ─────────────────────────────────────────────
+// Expression evaluation (Alpine.js-style)
+// ─────────────────────────────────────────────
+
+const _exprCache = new Map<string, Function>();
+const _identifierRe = /^[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)*$/;
+
+/**
+ * Evaluate a JavaScript expression against a reactive scope.
+ * Fast-paths plain identifiers (backward compatible).
+ * Full expressions use new Function() with a scope proxy.
+ */
+function evaluate(scope: Scope, expr: string, proxy?: any): any {
+  // Fast path: plain identifier like "count" or "user.name"
+  if (_identifierRe.test(expr)) {
+    return resolve(scope, expr);
+  }
+
+  // Compile and cache the expression
+  let fn = _exprCache.get(expr);
+  if (!fn) {
+    try {
+      fn = new Function('$scope', `with($scope){return(${expr})}`);
+    } catch (e) {
+      console.warn(`[JQC] Invalid expression: "${expr}"`, e);
+      return undefined;
+    }
+    _exprCache.set(expr, fn);
+  }
+
+  return fn(proxy ?? createScopeProxy(scope));
+}
+
+/**
+ * Evaluate an expression as a statement (for event handlers).
+ * Allows assignments like "count = count + 1".
+ */
+function evaluateStatement(scope: Scope, expr: string, proxy?: any, event?: JQuery.Event, el?: HTMLElement): void {
+  const key = `__stmt__${expr}`;
+  let fn = _exprCache.get(key);
+  if (!fn) {
+    try {
+      fn = new Function('$scope', '$event', '$el', `with($scope){${expr}}`);
+    } catch (e) {
+      console.warn(`[JQC] Invalid statement: "${expr}"`, e);
+      return;
+    }
+    _exprCache.set(key, fn);
+  }
+  fn(proxy ?? createScopeProxy(scope), event, el);
+}
+
+/**
+ * Create a Proxy that auto-unwraps Signal/Computed on read and auto-wraps on write.
+ * This lets expressions like "count > 0" work without .value.
+ */
+function createScopeProxy(scope: Scope, extras?: Record<string, any>): any {
+  return new Proxy(scope, {
+    get(target, prop: string) {
+      // Symbol or internal — pass through
+      if (typeof prop === 'symbol') return (target as any)[prop];
+      // Magic properties
+      if (extras && prop in extras) return extras[prop];
+      const val = target[prop];
+      if (val instanceof Signal || val instanceof Computed) return val.value;
+      return val;
+    },
+    set(target, prop: string, value) {
+      const existing = target[prop];
+      if (existing instanceof Signal && !(existing instanceof Computed)) {
+        existing.value = value;
+        return true;
+      }
+      target[prop] = value;
+      return true;
+    },
+    has(target, prop) {
+      // Required for `with()` statement to work — tells JS the prop exists in scope
+      if (extras && prop in extras) return true;
+      return prop in target;
+    },
+  });
+}
+
+// ─────────────────────────────────────────────
 // Built-in directive processors
 // ─────────────────────────────────────────────
 
 const directives: Record<string, DirectiveProcessor> = {
   text($el, { expression }, scope, disposeList) {
+    const proxy = createScopeProxy(scope);
     disposeList.push(
-      effect(() => { $el.text(resolve(scope, expression) ?? ''); }),
+      effect(() => { $el.text(evaluate(scope, expression, proxy) ?? ''); }),
     );
   },
 
   html($el, { expression }, scope, disposeList) {
+    const proxy = createScopeProxy(scope);
     disposeList.push(
-      effect(() => { $el.html(resolve(scope, expression) ?? ''); }),
+      effect(() => { $el.html(evaluate(scope, expression, proxy) ?? ''); }),
     );
   },
 
   show($el, { expression }, scope, disposeList) {
+    const proxy = createScopeProxy(scope);
+    const hasTransition = $el[0]?.hasAttribute('data-transition') ||
+      Array.from($el[0]?.attributes ?? []).some(a => a.name.startsWith('data-transition:'));
+
+    if (!hasTransition) {
+      // Simple toggle (existing behavior)
+      disposeList.push(
+        effect(() => { $el.toggle(!!evaluate(scope, expression, proxy)); }),
+      );
+      return;
+    }
+
+    // Transition-aware show/hide
+    const getTransitionClasses = (phase: 'enter' | 'leave') => {
+      const base = $el.attr(`data-transition:${phase}`) || '';
+      const start = $el.attr(`data-transition:${phase}-start`) || '';
+      const end = $el.attr(`data-transition:${phase}-end`) || '';
+
+      // Default transition if bare data-transition with no custom classes
+      if (!base && !start && !end && $el[0]?.hasAttribute('data-transition')) {
+        return phase === 'enter'
+          ? { base: 'transition ease-out duration-150', start: 'opacity-0 scale-95', end: 'opacity-100 scale-100' }
+          : { base: 'transition ease-in duration-100', start: 'opacity-100 scale-100', end: 'opacity-0 scale-95' };
+      }
+      return { base, start, end };
+    };
+
+    let isShown = false;
+    let transitioning = false;
+
     disposeList.push(
-      effect(() => { $el.toggle(!!resolve(scope, expression)); }),
+      effect(() => {
+        const shouldShow = !!evaluate(scope, expression, proxy);
+        if (shouldShow === isShown) return;
+        isShown = shouldShow;
+
+        if (shouldShow) {
+          const { base, start, end } = getTransitionClasses('enter');
+          $el.show();
+          $el.addClass(`${base} ${start}`.trim());
+          void $el[0]!.offsetHeight; // force reflow
+          $el.removeClass(start).addClass(end);
+          transitioning = true;
+          $el.one('transitionend', () => {
+            $el.removeClass(`${base} ${end}`.trim());
+            transitioning = false;
+          });
+          setTimeout(() => { if (transitioning) { $el.removeClass(`${base} ${end}`.trim()); transitioning = false; } }, 5000);
+        } else {
+          const { base, start, end } = getTransitionClasses('leave');
+          $el.addClass(`${base} ${start}`.trim());
+          void $el[0]!.offsetHeight;
+          $el.removeClass(start).addClass(end);
+          transitioning = true;
+          $el.one('transitionend', () => {
+            $el.hide().removeClass(`${base} ${end}`.trim());
+            transitioning = false;
+          });
+          setTimeout(() => { if (transitioning) { $el.hide().removeClass(`${base} ${end}`.trim()); transitioning = false; } }, 5000);
+        }
+      }),
     );
   },
 
   hide($el, { expression }, scope, disposeList) {
+    const proxy = createScopeProxy(scope);
     disposeList.push(
-      effect(() => { $el.toggle(!resolve(scope, expression)); }),
+      effect(() => { $el.toggle(!evaluate(scope, expression, proxy)); }),
     );
   },
 
   class($el, { arg, expression }, scope, disposeList) {
     if (!arg) return;
+    const proxy = createScopeProxy(scope);
     disposeList.push(
-      effect(() => { $el.toggleClass(arg, !!resolve(scope, expression)); }),
+      effect(() => { $el.toggleClass(arg, !!evaluate(scope, expression, proxy)); }),
     );
   },
 
   attr($el, { arg, expression }, scope, disposeList) {
     if (!arg) return;
+    const proxy = createScopeProxy(scope);
     disposeList.push(
       effect(() => {
-        const val = resolve(scope, expression);
+        const val = evaluate(scope, expression, proxy);
         if (val == null || val === false) {
           $el.removeAttr(arg);
         } else {
@@ -177,78 +325,405 @@ const directives: Record<string, DirectiveProcessor> = {
 
   prop($el, { arg, expression }, scope, disposeList) {
     if (!arg) return;
+    const proxy = createScopeProxy(scope);
     disposeList.push(
-      effect(() => { $el.prop(arg, resolve(scope, expression)); }),
+      effect(() => { $el.prop(arg, evaluate(scope, expression, proxy)); }),
     );
   },
 
   css($el, { arg, expression }, scope, disposeList) {
     if (!arg) return;
-    const prop = arg.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    const prop = arg.replace(/-([a-z])/g, (_: string, c: string) => c.toUpperCase());
+    const proxy = createScopeProxy(scope);
     disposeList.push(
-      effect(() => { $el.css(prop, resolve(scope, expression)); }),
+      effect(() => { $el.css(prop, evaluate(scope, expression, proxy)); }),
     );
   },
 
-  val($el, { expression }, scope, disposeList) {
-    // Two-way binding: signal → input AND input → signal
+  val($el, { expression, arg }, scope, disposeList) {
+    // Parse modifiers from arg: val.lazy, val.debounce.300, val.number, val.trim
+    const modifiers = arg ? arg.split('.') : [];
+    const isLazy = modifiers.includes('lazy');
+    const isTrim = modifiers.includes('trim');
+    const isNumber = modifiers.includes('number');
+    const debounceIdx = modifiers.indexOf('debounce');
+    const debounceMs = debounceIdx >= 0 ? parseInt(modifiers[debounceIdx + 1] || '250', 10) : 0;
+
     const target = scope[expression];
+    const proxy = createScopeProxy(scope);
 
     // Signal → DOM
     disposeList.push(
       effect(() => {
-        const val = resolve(scope, expression);
+        const val = evaluate(scope, expression, proxy);
         if ($el.val() !== String(val)) {
           $el.val(val ?? '');
         }
       }),
     );
 
-    // DOM → Signal (if it's a writable signal)
+    // DOM → Signal (if writable signal)
     if (target instanceof Signal && !(target instanceof Computed)) {
+      const events = isLazy ? 'change' : 'input change';
+      let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+
       const handler = function (this: HTMLElement) {
-        const val = $(this).val();
-        // Type coercion for number inputs
-        const inputType = $(this).attr('type');
-        if (inputType === 'number' || inputType === 'range') {
-          target.value = Number(val);
-        } else if ($(this).is('[type="checkbox"]')) {
-          target.value = (this as HTMLInputElement).checked;
-        } else {
+        const doUpdate = () => {
+          let val: any = $(this).val();
+          const inputType = $(this).attr('type');
+          if (inputType === 'number' || inputType === 'range' || isNumber) {
+            val = Number(val);
+          } else if ($(this).is('[type="checkbox"]')) {
+            val = (this as HTMLInputElement).checked;
+          } else if (typeof val === 'string' && isTrim) {
+            val = val.trim();
+          }
           target.value = val;
+        };
+
+        if (debounceMs > 0) {
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(doUpdate, debounceMs);
+        } else {
+          doUpdate();
         }
       };
-      $el.on('input change', handler);
-      disposeList.push(() => $el.off('input change', handler));
+
+      $el.on(events, handler);
+      disposeList.push(() => {
+        $el.off(events, handler);
+        if (debounceTimer) clearTimeout(debounceTimer);
+      });
     }
   },
 
   on($el, { arg, expression }, scope, disposeList) {
     if (!arg) return;
+
+    // Parse modifiers: data-on:click.prevent.debounce.300="handler"
+    const parts = arg.split('.');
+    const eventName = parts[0];
+    const modifiers = parts.slice(1);
+
+    // Key modifier map
+    const keyMap: Record<string, string> = {
+      enter: 'Enter', escape: 'Escape', space: ' ', tab: 'Tab',
+      'arrow-up': 'ArrowUp', 'arrow-down': 'ArrowDown',
+      'arrow-left': 'ArrowLeft', 'arrow-right': 'ArrowRight',
+      backspace: 'Backspace', delete: 'Delete',
+    };
+
+    // Check for debounce/throttle with ms value
+    let debounceMs = 0;
+    let throttleMs = 0;
+    for (let i = 0; i < modifiers.length; i++) {
+      if (modifiers[i] === 'debounce') {
+        debounceMs = parseInt(modifiers[i + 1] || '250', 10);
+        if (!isNaN(debounceMs)) modifiers.splice(i + 1, 1); // remove the ms value
+      }
+      if (modifiers[i] === 'throttle') {
+        throttleMs = parseInt(modifiers[i + 1] || '250', 10);
+        if (!isNaN(throttleMs)) modifiers.splice(i + 1, 1);
+      }
+    }
+
+    const proxy = createScopeProxy(scope);
+
+    // Try to resolve as method first, fallback to statement evaluation
     const method = resolveMethod(scope, expression);
-    if (!method) {
-      console.warn(`[JQC] data-on:${arg}="${expression}" — method not found in scope`);
+
+    let coreHandler = function (this: HTMLElement, e: JQuery.Event) {
+      // Key modifiers
+      for (const mod of modifiers) {
+        if (mod in keyMap) {
+          if ((e.originalEvent as KeyboardEvent)?.key !== keyMap[mod]) return;
+        }
+      }
+      // Modifier key checks
+      if (modifiers.includes('shift') && !e.shiftKey) return;
+      if (modifiers.includes('ctrl') && !e.ctrlKey) return;
+      if (modifiers.includes('alt') && !e.altKey) return;
+      if (modifiers.includes('meta') && !e.metaKey) return;
+
+      if (modifiers.includes('prevent')) e.preventDefault();
+      if (modifiers.includes('stop')) e.stopPropagation();
+      if (modifiers.includes('self') && e.target !== this) return;
+
+      if (method) {
+        method.call(scope, e, this);
+      } else {
+        evaluateStatement(scope, expression, proxy, e, this);
+      }
+    };
+
+    // Wrap with debounce
+    if (debounceMs > 0) {
+      let timer: ReturnType<typeof setTimeout>;
+      const original = coreHandler;
+      coreHandler = function (this: HTMLElement, e: JQuery.Event) {
+        clearTimeout(timer);
+        const el = this;
+        const evt = e;
+        timer = setTimeout(() => original.call(el, evt), debounceMs);
+      };
+    }
+
+    // Wrap with throttle
+    if (throttleMs > 0) {
+      let lastRun = 0;
+      const original = coreHandler;
+      coreHandler = function (this: HTMLElement, e: JQuery.Event) {
+        const now = Date.now();
+        if (now - lastRun >= throttleMs) {
+          lastRun = now;
+          original.call(this, e);
+        }
+      };
+    }
+
+    // Determine event target
+    let $target: JQuery = $el;
+    if (modifiers.includes('window')) $target = $(window as any);
+    else if (modifiers.includes('document')) $target = $(document as any);
+
+    // Outside modifier
+    if (modifiers.includes('outside')) {
+      const outsideHandler = (e: JQuery.Event) => {
+        if (!$el[0]?.contains(e.target as Node)) {
+          coreHandler.call($el[0]!, e);
+        }
+      };
+      $(document).on(eventName, outsideHandler);
+      disposeList.push(() => $(document).off(eventName, outsideHandler));
       return;
     }
 
-    // Support modifiers via dot notation: data-on:click.prevent="handler"
-    const [eventName, ...modifiers] = arg.split('.');
+    $target.on(eventName, coreHandler);
+    disposeList.push(() => $target.off(eventName, coreHandler));
 
-    const handler = function (this: HTMLElement, e: JQuery.Event) {
-      if (modifiers.includes('prevent')) e.preventDefault();
-      if (modifiers.includes('stop')) e.stopPropagation();
-      method.call(scope, e, this);
-      if (modifiers.includes('once')) $el.off(eventName, handler);
-    };
-
-    $el.on(eventName, handler);
-    disposeList.push(() => $el.off(eventName, handler));
+    // Once modifier: auto-remove after first trigger
+    if (modifiers.includes('once')) {
+      const origHandler = coreHandler;
+      const onceWrapper = function (this: HTMLElement, e: JQuery.Event) {
+        origHandler.call(this, e);
+        $target.off(eventName, onceWrapper);
+      };
+      $target.off(eventName, coreHandler);
+      $target.on(eventName, onceWrapper);
+      disposeList.push(() => $target.off(eventName, onceWrapper));
+    }
   },
 
   ref() {
-    // refs are collected separately, not processed as reactive bindings
+    // refs are collected separately
+  },
+
+  if($el, { expression }, scope, disposeList) {
+    // data-if must be on a <template> element
+    const el = $el[0];
+    if (!el || !(el instanceof HTMLTemplateElement)) {
+      console.warn(`[JQC] data-if must be on a <template> element`);
+      return;
+    }
+
+    const template = el;
+    let $rendered: JQuery | null = null;
+    let childDisposers: Array<() => void> = [];
+    const proxy = createScopeProxy(scope);
+    const $placeholder = $(document.createComment(`jqc-if: ${expression}`));
+    $el.before($placeholder);
+    $el.remove(); // remove the <template> from DOM
+
+    disposeList.push(
+      effect(() => {
+        const value = evaluate(scope, expression, proxy);
+        if (value) {
+          if (!$rendered) {
+            // Clone template content and insert
+            const fragment = template.content.cloneNode(true) as DocumentFragment;
+            $rendered = $(fragment.children as unknown as HTMLElement[]);
+            $placeholder.after($rendered);
+            // Process directives on the newly inserted elements
+            $rendered.each(function () {
+              processElRecursive($(this), scope, childDisposers);
+            });
+          }
+        } else {
+          if ($rendered) {
+            // Dispose child directives and remove from DOM
+            for (const d of childDisposers) d();
+            childDisposers = [];
+            $rendered.remove();
+            $rendered = null;
+          }
+        }
+      }),
+    );
+
+    disposeList.push(() => {
+      for (const d of childDisposers) d();
+      $rendered?.remove();
+      $placeholder.remove();
+    });
+  },
+
+  for($el, { expression }, scope, disposeList) {
+    const el = $el[0];
+    if (!el || !(el instanceof HTMLTemplateElement)) {
+      console.warn(`[JQC] data-for must be on a <template> element`);
+      return;
+    }
+
+    // Parse "item in items" or "(item, index) in items"
+    const forMatch = expression.match(/^\(?(\w+)(?:\s*,\s*(\w+))?\)?\s+in\s+(.+)$/);
+    if (!forMatch) {
+      console.warn(`[JQC] Invalid data-for expression: "${expression}"`);
+      return;
+    }
+
+    const [, itemVar, indexVar, iterableExpr] = forMatch;
+    const keyExpr = $el.attr('data-key') || null;
+
+    const template = el;
+    const $placeholder = $(document.createComment(`jqc-for: ${expression}`));
+    $el.before($placeholder);
+    $el.remove();
+
+    interface ForItem { key: any; $el: JQuery; disposers: Array<() => void> }
+    let tracked: ForItem[] = [];
+    const proxy = createScopeProxy(scope);
+
+    disposeList.push(
+      effect(() => {
+        const items: any[] = evaluate(scope, iterableExpr, proxy) ?? [];
+        const newTracked: ForItem[] = [];
+        const oldKeyMap = new Map(tracked.map((t, i) => [t.key, i]));
+        const newKeys = items.map((item, i) => keyExpr ? evaluate({ ...scope, [itemVar]: item, ...(indexVar ? { [indexVar]: i } : {}) }, keyExpr) : i);
+        const newKeySet = new Set(newKeys);
+
+        // Remove old items not in new list
+        for (const old of tracked) {
+          if (!newKeySet.has(old.key)) {
+            for (const d of old.disposers) d();
+            old.$el.remove();
+          }
+        }
+
+        // Build new tracked list
+        for (let i = 0; i < items.length; i++) {
+          const k = newKeys[i];
+          const existingIdx = oldKeyMap.get(k);
+
+          if (existingIdx !== undefined && newKeySet.has(k)) {
+            // Reuse existing element
+            const existing = tracked[existingIdx];
+            for (const d of existing.disposers) d();
+            existing.disposers = [];
+
+            // Create child scope with loop variables
+            const childScope: Scope = { ...scope, [itemVar]: items[i] };
+            if (indexVar) childScope[indexVar] = i;
+            existing.$el.each(function () {
+              processElRecursive($(this), childScope, existing.disposers);
+            });
+            newTracked.push({ key: k, $el: existing.$el, disposers: existing.disposers });
+          } else {
+            // Create new item
+            const fragment = template.content.cloneNode(true) as DocumentFragment;
+            const $item = $(fragment.children as unknown as HTMLElement[]);
+            const childScope: Scope = { ...scope, [itemVar]: items[i] };
+            if (indexVar) childScope[indexVar] = i;
+            const disposers: Array<() => void> = [];
+            $item.each(function () {
+              processElRecursive($(this), childScope, disposers);
+            });
+            newTracked.push({ key: k, $el: $item, disposers });
+          }
+        }
+
+        // Reorder DOM
+        let $lastEl = $placeholder;
+        for (const t of newTracked) {
+          $lastEl.after(t.$el);
+          $lastEl = t.$el.last();
+        }
+
+        tracked = newTracked;
+      }),
+    );
+
+    disposeList.push(() => {
+      for (const t of tracked) {
+        for (const d of t.disposers) d();
+        t.$el.remove();
+      }
+      $placeholder.remove();
+    });
+  },
+
+  teleport($el, { expression }, scope, disposeList) {
+    const el = $el[0];
+    if (!el || !(el instanceof HTMLTemplateElement)) {
+      console.warn(`[JQC] data-teleport must be on a <template> element`);
+      return;
+    }
+
+    const targetSelector = expression;
+    const $target = $(targetSelector);
+    if ($target.length === 0) {
+      console.warn(`[JQC] data-teleport: target "${targetSelector}" not found`);
+      return;
+    }
+
+    const fragment = el.content.cloneNode(true) as DocumentFragment;
+    const $content = $(fragment.children as unknown as HTMLElement[]);
+    $target.append($content);
+    $el.remove();
+
+    // Process directives on teleported content
+    const childDisposers: Array<() => void> = [];
+    $content.each(function () {
+      processElRecursive($(this), scope, childDisposers);
+    });
+
+    disposeList.push(() => {
+      for (const d of childDisposers) d();
+      $content.remove();
+    });
+  },
+
+  ignore() {
+    // handled in the scanner, not as a reactive binding
+  },
+
+  cloak() {
+    // removed after initialization in attach()/boot()
   },
 };
+
+// ─────────────────────────────────────────────
+// Recursive directive processing helper
+// ─────────────────────────────────────────────
+
+function processElRecursive($el: JQuery, scope: Scope, disposeList: Array<() => void>): void {
+  const bindings = parseDirectives($el);
+  for (const binding of bindings) {
+    const processor = directives[binding.name];
+    if (processor) {
+      processor($el, binding, scope, disposeList);
+    }
+  }
+  $el.find('*').each(function () {
+    if ($(this).is('[data-ignore]') || $(this).parents('[data-ignore]').length > 0) return;
+    const childBindings = parseDirectives($(this));
+    for (const binding of childBindings) {
+      const processor = directives[binding.name];
+      if (processor) {
+        processor($(this), binding, scope, disposeList);
+      }
+    }
+  });
+}
 
 // ─────────────────────────────────────────────
 // Directive parser
@@ -266,6 +741,14 @@ function parseDirectives($el: JQuery): DirectiveBinding[] {
     if (!attr.name.startsWith(DIRECTIVE_PREFIX)) continue;
 
     const afterPrefix = attr.name.slice(DIRECTIVE_PREFIX.length);
+
+    // Skip transition attributes — they're read by the show processor directly
+    if (afterPrefix === 'transition' || afterPrefix.startsWith('transition:')) continue;
+    // Skip data-key — used by data-for, not a directive
+    if (afterPrefix === 'key') continue;
+    // Skip data-props, data-state, data-scope — handled separately
+    if (afterPrefix === 'props' || afterPrefix === 'state' || afterPrefix === 'scope') continue;
+
     // e.g. "class:active", "on:click.prevent", "text", "show"
     const colonIdx = afterPrefix.indexOf(':');
     const name = colonIdx >= 0 ? afterPrefix.slice(0, colonIdx) : afterPrefix;
@@ -367,9 +850,12 @@ export function attach(
 
   processEl($root);
   $root.find('*').each(function () {
+    // Skip data-ignore subtrees
+    if ($(this).is('[data-ignore]') || $(this).parents('[data-ignore]').length > 0) return;
     processEl($(this));
   });
 
+  $root.removeAttr('data-cloak');
   $root.attr('data-jqc-attached', 'true');
 
   return {
@@ -383,43 +869,294 @@ export function attach(
   };
 }
 
-/**
- * Auto-discover and attach all elements with `data-jqc` attribute.
- * Looks up the setup function from a registry.
- *
- * ```html
- * <div data-jqc="counter">...</div>
- * <div data-jqc="search-box">...</div>
- * ```
- *
- * ```ts
- * import { register, boot } from 'jqc';
- *
- * register('counter', () => { ... });
- * register('search-box', () => { ... });
- *
- * // On DOM ready:
- * boot(); // finds and attaches all [data-jqc] elements
- * ```
- */
-const _registry = new Map<string, () => Scope>();
+// ─────────────────────────────────────────────
+// Scope Registry (Alpine.data-style)
+// ─────────────────────────────────────────────
 
-export function register(name: string, setup: () => Scope): void {
-  _registry.set(name, setup);
+type ScopeFactory = ($el: JQuery, $refs: Record<string, JQuery>, initialData?: Record<string, any>) => Scope;
+const _scopeRegistry = new Map<string, ScopeFactory>();
+
+/**
+ * Register a named scope factory (Tier 2 components).
+ * Like Alpine.data() — just a function that returns a reactive scope.
+ */
+function registerScope(name: string, factory: ScopeFactory): void {
+  _scopeRegistry.set(name, factory);
 }
 
-export function boot(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
-  const instances: AttachInstance[] = [];
-  $(root).find('[data-jqc]').each(function () {
-    const name = $(this).attr('data-jqc')!;
-    const setup = _registry.get(name);
-    if (!setup) {
-      console.warn(`[JQC] boot(): no registered component "${name}"`);
-      return;
+/**
+ * Process a data-scope element — supports both inline expressions (Tier 1)
+ * and named scope factories (Tier 2).
+ */
+function processScope($el: JQuery, scopeExpr: string): AttachInstance {
+  const el = $el[0];
+  if (el.hasAttribute('data-jqc-attached')) {
+    return { scope: {} as Scope, $refs: {}, destroy: () => {} };
+  }
+
+  // Collect refs within this scope (stop at nested data-scope boundaries)
+  const $refs: Record<string, JQuery> = {};
+  $el.find('[data-ref]').each((_, refEl) => {
+    const closestScope = $(refEl).closest('[data-scope]')[0];
+    if (closestScope === el) {
+      $refs[refEl.getAttribute('data-ref')!] = $(refEl);
     }
-    instances.push(attach(this, setup));
   });
-  return instances;
+
+  let scope: Scope;
+
+  // Parse data-props for initial data
+  const propsAttr = el.getAttribute('data-props');
+  let initialData: Record<string, any> | undefined;
+  if (propsAttr) {
+    try { initialData = JSON.parse(propsAttr); } catch { /* ignore */ }
+  }
+
+  // Check: is it a named scope (registered factory) or inline expression?
+  const factory = _scopeRegistry.get(scopeExpr);
+  if (factory) {
+    // Tier 2: Named scope — call the factory
+    scope = factory($el, $refs, initialData);
+  } else {
+    // Tier 1: Inline scope — evaluate as object expression
+    try {
+      const fn = new Function(`return(${scopeExpr})`);
+      const raw = fn();
+      // Auto-wrap primitive values in signals
+      scope = {} as Scope;
+      for (const [key, val] of Object.entries(raw)) {
+        if (val instanceof Signal || val instanceof Computed) {
+          (scope as any)[key] = val;
+        } else if (typeof val === 'function') {
+          (scope as any)[key] = val;
+        } else {
+          // Auto-wrap in signal for reactivity
+          (scope as any)[key] = signal(val);
+        }
+      }
+    } catch (e) {
+      console.error(`[JQC] data-scope: invalid expression "${scopeExpr}"`, e);
+      scope = {} as Scope;
+    }
+  }
+
+  // Merge initial data from data-props
+  if (initialData) {
+    for (const [key, val] of Object.entries(initialData)) {
+      const existing = (scope as any)[key];
+      if (existing instanceof Signal) {
+        existing.value = val;
+      }
+    }
+  }
+
+  scope.$refs = $refs;
+
+  // Process all directives within this scope
+  const cleanups: (() => void)[] = [];
+  const processEl = ($child: JQuery) => {
+    const bindings = parseDirectives($child);
+    for (const binding of bindings) {
+      const processor = directives[binding.name];
+      if (processor) {
+        processor($child, binding, scope, cleanups);
+      }
+    }
+  };
+
+  processEl($el);
+  $el.find('*').each(function () {
+    if ($(this).is('[data-ignore]') || $(this).parents('[data-ignore]').length > 0) return;
+    // Stop at nested data-scope boundaries
+    if ($(this).is('[data-scope]')) return;
+    if ($(this).parents('[data-scope]').not($el).length > 0) return;
+    processEl($(this));
+  });
+
+  el.setAttribute('data-jqc-attached', 'true');
+  el.removeAttribute('data-cloak');
+
+  return {
+    scope,
+    $refs,
+    destroy() {
+      for (const fn of cleanups) fn();
+      el.removeAttribute('data-jqc-attached');
+    },
+  };
+}
+
+// ─────────────────────────────────────────────
+// Enhanced Component Registry
+// ─────────────────────────────────────────────
+
+class Registry {
+  private _components = new Map<string, (() => Scope) | { mount: Function }>();
+  private _observer: MutationObserver | null = null;
+  private _instances: AttachInstance[] = [];
+
+  /** Register a scope factory (Tier 2) */
+  scope(name: string, factory: ScopeFactory): void {
+    _scopeRegistry.set(name, factory);
+  }
+
+  /** Register a full component definition (Tier 3) */
+  component(name: string, def: { mount: Function }): void {
+    this._components.set(name, def as any);
+  }
+
+  /** Register all components under a namespace */
+  componentAll(namespace: string, components: Record<string, { mount: Function }>): void {
+    for (const [name, def] of Object.entries(components)) {
+      this._components.set(`${namespace}/${name}`, def as any);
+    }
+  }
+
+  /** Register a setup function (backward compat with old register()) */
+  register(name: string, setup: (() => Scope) | { mount: Function }): void {
+    this._components.set(name, setup as any);
+  }
+
+  /** Get a registered component */
+  get(name: string): (() => Scope) | { mount: Function } | undefined {
+    return this._components.get(name) as any;
+  }
+
+  /** Auto-mount all [data-jqc] and [data-scope] elements within root */
+  boot(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
+    const instances: AttachInstance[] = [];
+
+    // Mount data-scope elements (Tier 1 & 2)
+    $(root).find('[data-scope]:not([data-jqc-attached])').each((_, el) => {
+      const expr = el.getAttribute('data-scope');
+      if (expr) instances.push(processScope($(el), expr));
+    });
+
+    // Mount data-jqc elements (Tier 3 / legacy)
+    $(root).find('[data-jqc]:not([data-jqc-attached])').each((_, el) => {
+      const instance = this._mountElement(el);
+      if (instance) instances.push(instance);
+    });
+
+    this._instances.push(...instances);
+    return instances;
+  }
+
+  /** Auto-mount elements with data-state (hydration mode) */
+  hydrate(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
+    const instances: AttachInstance[] = [];
+    $(root).find('[data-state]:not([data-jqc-attached])').each((_, el) => {
+      const scopeExpr = el.getAttribute('data-scope');
+      const jqcName = el.getAttribute('data-jqc');
+      if (scopeExpr) {
+        instances.push(processScope($(el), scopeExpr));
+      } else if (jqcName) {
+        const instance = this._mountElement(el, true);
+        if (instance) instances.push(instance);
+      }
+    });
+    this._instances.push(...instances);
+    return instances;
+  }
+
+  /** Watch for dynamically added elements */
+  observe(root: HTMLElement | Document = document): void {
+    if (this._observer) return;
+    this._observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of Array.from(mutation.addedNodes)) {
+          if (node instanceof HTMLElement) {
+            if (node.hasAttribute('data-scope') && !node.hasAttribute('data-jqc-attached')) {
+              const expr = node.getAttribute('data-scope');
+              if (expr) this._instances.push(processScope($(node), expr));
+            }
+            if (node.hasAttribute('data-jqc') && !node.hasAttribute('data-jqc-attached')) {
+              const instance = this._mountElement(node);
+              if (instance) this._instances.push(instance);
+            }
+            node.querySelectorAll?.('[data-scope]:not([data-jqc-attached]), [data-jqc]:not([data-jqc-attached])').forEach(child => {
+              const el = child as HTMLElement;
+              const scopeExpr = el.getAttribute('data-scope');
+              const jqcName = el.getAttribute('data-jqc');
+              if (scopeExpr) {
+                this._instances.push(processScope($(el), scopeExpr));
+              } else if (jqcName) {
+                const instance = this._mountElement(el);
+                if (instance) this._instances.push(instance);
+              }
+            });
+          }
+        }
+      }
+    });
+    this._observer.observe(root instanceof Document ? root.body : root, { childList: true, subtree: true });
+  }
+
+  /** Stop watching for new elements */
+  disconnect(): void {
+    this._observer?.disconnect();
+    this._observer = null;
+  }
+
+  /** Destroy all mounted instances */
+  destroyAll(): void {
+    for (const instance of this._instances) instance.destroy();
+    this._instances = [];
+  }
+
+  private _mountElement(el: HTMLElement, _isHydration = false): AttachInstance | null {
+    const name = el.getAttribute('data-jqc');
+    if (!name) return null;
+
+    const entry = this._components.get(name);
+    if (!entry) {
+      console.warn(`[JQC] registry: no component "${name}"`);
+      return null;
+    }
+
+    const propsAttr = el.getAttribute('data-props');
+    let props: Record<string, any> | undefined;
+    if (propsAttr) {
+      try { props = JSON.parse(propsAttr); } catch { console.warn(`[JQC] Invalid data-props JSON on "${name}"`); }
+    }
+
+    if (typeof entry === 'function' && !('mount' in entry)) {
+      return attach(el, entry as () => Scope);
+    } else {
+      const def = entry as { mount: ($root: JQuery, props?: any) => { destroy(): void } };
+      const instance = def.mount($(el), props);
+      return {
+        scope: {} as Scope,
+        $refs: {},
+        destroy: () => instance.destroy(),
+      };
+    }
+  }
+}
+
+export const registry = new Registry();
+
+/** Public API for scope registration */
+export const jqc = {
+  scope: registerScope,
+  bootScopes(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
+    const instances: AttachInstance[] = [];
+    $(root).find('[data-scope]:not([data-jqc-attached])').each((_, el) => {
+      const expr = el.getAttribute('data-scope');
+      if (expr) instances.push(processScope($(el), expr));
+    });
+    return instances;
+  },
+};
+
+/** @deprecated Use registry.register() or registry.scope() */
+export function register(name: string, setup: () => Scope): void {
+  registry.register(name, setup);
+}
+
+/** @deprecated Use registry.boot() */
+export function boot(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
+  return registry.boot(root);
 }
 
 // ─────────────────────────────────────────────
