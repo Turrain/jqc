@@ -13,7 +13,7 @@
  * Inspired by: Svelte stores, Zustand, Nanostores.
  */
 
-import { Signal, signal, computed, type Computed } from './reactivity';
+import { Signal, signal, computed, effect, type Computed } from './reactivity';
 
 // ─────────────────────────────────────────────
 // Types
@@ -182,12 +182,12 @@ export function derived<T, Sources extends ReadableStore<any>[]>(
       return _computed as unknown as Signal<T>;
     },
     subscribe(fn: Subscriber<T>): Unsubscribe {
-      const listeners = new Set<Subscriber<T>>();
-      listeners.add(fn);
-      fn(_computed.peek());
-      // For manual subscribers, we set up a polling mechanism
-      // (the reactive system handles auto-tracking via effects)
-      return () => listeners.delete(fn);
+      fn(_computed.peek()); // immediate call with current value
+      const dispose = effect(() => {
+        const val = _computed.value;
+        fn(val);
+      });
+      return () => dispose();
     },
   };
 }
@@ -197,8 +197,26 @@ export function derived<T, Sources extends ReadableStore<any>[]>(
 // ─────────────────────────────────────────────
 
 /**
- * Shallow-clone-and-patch helper for immutable updates on stores.
- * Not a full Immer, but covers 90% of cases.
+ * Deep clone helper for immutable state updates.
+ * Handles plain objects, arrays, Date, RegExp, Map, Set.
+ */
+function deepClone<T>(obj: T): T {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (obj instanceof Date) return new Date(obj.getTime()) as T;
+  if (obj instanceof RegExp) return new RegExp(obj.source, obj.flags) as T;
+  if (obj instanceof Map) return new Map(Array.from(obj.entries()).map(([k, v]) => [deepClone(k), deepClone(v)])) as T;
+  if (obj instanceof Set) return new Set(Array.from(obj).map(deepClone)) as T;
+  if (Array.isArray(obj)) return obj.map(deepClone) as T;
+  const clone = Object.create(Object.getPrototypeOf(obj));
+  for (const key of Object.keys(obj)) {
+    clone[key] = deepClone((obj as any)[key]);
+  }
+  return clone;
+}
+
+/**
+ * Deep-clone-and-mutate helper for immutable updates on stores.
+ * Unlike the previous shallow version, this handles nested objects correctly.
  *
  * ```ts
  * const todos = writable([{ text: 'Buy milk', done: false }]);
@@ -209,7 +227,7 @@ export function produce<T extends Record<string, any> | any[]>(
   recipe: (draft: T) => void,
 ): (value: T) => T {
   return (value: T) => {
-    const draft = (Array.isArray(value) ? [...value] : { ...value }) as T;
+    const draft = deepClone(value);
     recipe(draft);
     return draft;
   };

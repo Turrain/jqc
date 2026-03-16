@@ -271,3 +271,131 @@ export function untracked<T>(fn: () => T): T {
     _activeEffect = prev;
   }
 }
+
+// ─────────────────────────────────────────────
+// nextTick() — Wait for DOM updates
+// ─────────────────────────────────────────────
+
+let _tickPromise: Promise<void> | null = null;
+
+/**
+ * Returns a promise that resolves after all pending effects have flushed
+ * and the microtask queue has drained.
+ *
+ * ```ts
+ * count.value = 5;
+ * await nextTick();
+ * // DOM is now updated
+ * ```
+ */
+export function nextTick(): Promise<void> {
+  if (!_tickPromise) {
+    _tickPromise = new Promise<void>(resolve => {
+      queueMicrotask(() => {
+        resolve();
+        _tickPromise = null;
+      });
+    });
+  }
+  return _tickPromise;
+}
+
+// ─────────────────────────────────────────────
+// watch() — Vue-style explicit watcher
+// ─────────────────────────────────────────────
+
+export interface WatchOptions {
+  /** Fire callback immediately on creation (default: false) */
+  immediate?: boolean;
+  /** Auto-stop after first trigger (default: false) */
+  once?: boolean;
+}
+
+/**
+ * Watch one or more reactive sources and run a callback when they change.
+ * Unlike `effect()`, provides old and new values and is lazy by default.
+ *
+ * ```ts
+ * // Watch a single signal
+ * const stop = watch(count, (newVal, oldVal) => {
+ *   console.log(`Changed from ${oldVal} to ${newVal}`);
+ * });
+ *
+ * // Watch a getter
+ * watch(() => user.value.name, (name, prevName) => { ... });
+ *
+ * // Watch multiple sources
+ * watch([firstName, lastName], ([f, l], [prevF, prevL]) => { ... });
+ *
+ * // Options
+ * watch(count, callback, { immediate: true, once: true });
+ * ```
+ */
+export function watch<T>(
+  source: Signal<T> | (() => T),
+  callback: (newVal: T, oldVal: T | undefined) => void,
+  options?: WatchOptions,
+): () => void;
+export function watch(
+  source: Array<Signal<any> | (() => any)>,
+  callback: (newVal: any[], oldVal: any[]) => void,
+  options?: WatchOptions,
+): () => void;
+export function watch(
+  source: Signal<any> | (() => any) | Array<Signal<any> | (() => any)>,
+  callback: (newVal: any, oldVal: any) => void,
+  options?: WatchOptions,
+): () => void {
+  const isMulti = Array.isArray(source);
+  const sources = isMulti ? source : [source];
+
+  const getValues = (): any[] => sources.map(s =>
+    s instanceof Signal ? s.value : (s as () => any)()
+  );
+
+  let oldValues: any[] = getValues().map(v => v); // initial snapshot
+  let initialized = false;
+  let disposed = false;
+
+  const dispose = effect(() => {
+    const newValues = getValues();
+
+    if (!initialized) {
+      initialized = true;
+      if (options?.immediate) {
+        const newArg = isMulti ? newValues : newValues[0];
+        const oldArg = isMulti ? oldValues : oldValues[0];
+        callback(newArg, oldArg);
+        if (options?.once) {
+          queueMicrotask(() => stop());
+        }
+      }
+      oldValues = newValues.map(v => v);
+      return;
+    }
+
+    // Check if any value actually changed
+    const changed = newValues.some((v, i) => !Object.is(v, oldValues[i]));
+    if (!changed) return;
+
+    const prevValues = oldValues;
+    oldValues = newValues.map(v => v);
+
+    const newArg = isMulti ? newValues : newValues[0];
+    const oldArg = isMulti ? prevValues : prevValues[0];
+    callback(newArg, oldArg);
+
+    if (options?.once) {
+      queueMicrotask(() => stop());
+    }
+  });
+
+  function stop() {
+    if (!disposed) {
+      disposed = true;
+      dispose();
+    }
+  }
+
+  return stop;
+}
