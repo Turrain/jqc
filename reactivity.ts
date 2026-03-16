@@ -76,7 +76,9 @@ export class Signal<T> {
   }
 
   private _notify(): void {
-    for (const sub of this._subscribers) {
+    // Snapshot subscribers — iteration must not see re-added effects
+    const subs = [...this._subscribers];
+    for (const sub of subs) {
       if (_batchDepth > 0) {
         _pendingEffects.add(sub);
       } else {
@@ -154,6 +156,7 @@ export class ReactiveEffect {
   private _fn: () => void | (() => void);
   private _cleanupFn: (() => void) | null = null;
   private _active = true;
+  private _running = false;
   dependencies = new Set<Signal<any>>();
 
   constructor(fn: () => void | (() => void)) {
@@ -161,7 +164,8 @@ export class ReactiveEffect {
   }
 
   run(): void {
-    if (!this._active) return;
+    if (!this._active || this._running) return;
+    this._running = true;
     this.cleanup();
 
     const prev = _activeEffect;
@@ -178,6 +182,7 @@ export class ReactiveEffect {
       }
     } finally {
       _activeEffect = prev;
+      this._running = false;
     }
   }
 
