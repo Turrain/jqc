@@ -1,14 +1,14 @@
 /**
  * JQC Headless Calendar — Tier 2 scope.
  *
- * Pure data + behavior. Zero markup. Zero styles.
+ * Pure data + behavior. Zero markup. Zero styles. Zero HTML strings.
  * HTML and CSS live in their own files.
  *
  * Usage:
  *   <div data-scope="calendar" data-month="2" data-year="2026">...</div>
  */
 
-import { signal, computed, effect } from './reactivity';
+import { signal, computed } from './reactivity';
 import { jqc } from './directives';
 
 // ─────────────────────────────────────────────
@@ -115,7 +115,7 @@ const MONTH_NAMES = [
 // Scope registration
 // ─────────────────────────────────────────────
 
-jqc.scope('calendar', ($el, _$refs, initial) => {
+jqc.scope('calendar', (_$el, _$refs, initial) => {
   const now = new Date();
   const month = signal(initial?.month != null ? initial.month : now.getMonth());
   const year = signal(initial?.year != null ? initial.year : now.getFullYear());
@@ -126,46 +126,6 @@ jqc.scope('calendar', ($el, _$refs, initial) => {
   const title = computed(() => `${MONTH_NAMES[month.value]} ${year.value}`);
   const grid = computed(() => buildGrid(year.value, month.value, selected.value));
 
-  // Computed grid split into weeks for easier template binding
-  const weeks = computed(() => {
-    const g = grid.value;
-    const result: DayCell[][] = [];
-    for (let i = 0; i < g.length; i += 7) {
-      result.push(g.slice(i, i + 7));
-    }
-    return result;
-  });
-
-  // Auto-render grid into [data-ref="grid"] if present
-  const $grid = $el.find('[data-ref="grid"]');
-  if ($grid.length) {
-    effect(() => {
-      const cells = grid.value;
-      const rows: string[] = [];
-      for (let i = 0; i < cells.length; i += 7) {
-        const week = cells.slice(i, i + 7);
-        const tds = week.map(cell => {
-          const cls: string[] = ['cal-day'];
-          if (!cell.isCurrentMonth) cls.push('cal-outside');
-          if (cell.isToday) cls.push('cal-today');
-          if (cell.isSelected) cls.push('cal-selected');
-          if (cell.isWeekend) cls.push('cal-weekend');
-          return `<td class="${cls.join(' ')}" data-date="${cell.iso}">${cell.date}</td>`;
-        }).join('');
-        rows.push(`<tr>${tds}</tr>`);
-      }
-      $grid.html(`
-        <thead><tr><th>Mo</th><th>Tu</th><th>We</th><th>Th</th><th>Fr</th><th>Sa</th><th>Su</th></tr></thead>
-        <tbody>${rows.join('')}</tbody>
-      `);
-    });
-
-    // Delegate click on day cells
-    $el.on('click', '[data-date]', function () {
-      selected.value = $(this).attr('data-date')!;
-    });
-  }
-
   return {
     month,
     year,
@@ -174,7 +134,6 @@ jqc.scope('calendar', ($el, _$refs, initial) => {
     monthName,
     title,
     grid,
-    weeks,
 
     prev() {
       if (month.value === 0) {
@@ -204,10 +163,6 @@ jqc.scope('calendar', ($el, _$refs, initial) => {
     select(iso: string) {
       selected.value = iso;
       pickerOpen.value = false;
-    },
-
-    isSelected(iso: string) {
-      return selected.value === iso;
     },
   };
 });

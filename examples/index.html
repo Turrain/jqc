@@ -9,12 +9,12 @@
 </head>
 <body>
   <h1>JQC Headless Calendar</h1>
-  <p>Same <code>data-scope="calendar"</code>, three different HTML/CSS treatments.</p>
+  <p>Same <code>data-scope="calendar"</code>, three different HTML/CSS treatments. Zero HTML-in-JS.</p>
 
   <div class="demos">
 
     <!-- ═══════════════════════════════════════════ -->
-    <!-- 1. MINIMAL — plain table, no frills        -->
+    <!-- 1. MINIMAL — plain, no frills              -->
     <!-- ═══════════════════════════════════════════ -->
     <section class="demo">
       <h2>1. Minimal</h2>
@@ -24,7 +24,18 @@
           <span data-text="title"></span>
           <button data-on:click="next()">&rarr;</button>
         </div>
-        <table data-ref="grid"></table>
+        <div class="cal-weekdays">
+          <span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span>
+        </div>
+        <div class="cal-grid">
+          <template data-for="day in grid" data-key="day.iso">
+            <span data-text="day.date"
+                  data-on:click="select(day.iso)"
+                  data-class:cal-outside="!day.isCurrentMonth"
+                  data-class:cal-today="day.isToday"
+                  data-class:cal-selected="day.isSelected"></span>
+          </template>
+        </div>
         <div class="cal-footer">
           <button data-on:click="today()">Today</button>
           <small>Selected: <span data-text="selected ?? 'none'"></span></small>
@@ -43,7 +54,19 @@
           <strong data-text="title"></strong>
           <button data-on:click="next()" class="cal-nav">&rsaquo;</button>
         </div>
-        <table data-ref="grid"></table>
+        <div class="cal-weekdays">
+          <span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span>
+        </div>
+        <div class="cal-grid">
+          <template data-for="day in grid" data-key="day.iso">
+            <span data-text="day.date"
+                  data-on:click="select(day.iso)"
+                  data-class:cal-outside="!day.isCurrentMonth"
+                  data-class:cal-today="day.isToday"
+                  data-class:cal-selected="day.isSelected"
+                  data-class:cal-weekend="day.isWeekend"></span>
+          </template>
+        </div>
         <div class="cal-footer">
           <button data-on:click="today()" class="cal-today-btn">Today</button>
           <span class="cal-selected-label" data-show="selected">
@@ -72,7 +95,18 @@
             <strong data-text="title"></strong>
             <button data-on:click="next()" class="cal-nav">&rsaquo;</button>
           </div>
-          <table data-ref="grid"></table>
+          <div class="cal-weekdays">
+            <span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span>
+          </div>
+          <div class="cal-grid">
+            <template data-for="day in grid" data-key="day.iso">
+              <span data-text="day.date"
+                    data-on:click="select(day.iso)"
+                    data-class:cal-outside="!day.isCurrentMonth"
+                    data-class:cal-today="day.isToday"
+                    data-class:cal-selected="day.isSelected"></span>
+            </template>
+          </div>
           <div class="cal-footer">
             <button data-on:click="today()">Today</button>
             <button data-on:click="pickerOpen = false">Close</button>
