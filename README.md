@@ -33,26 +33,128 @@ re-runs and calls `$('.price').text(newValue)`. That's it.
 ┌──────────────────────────────────────────────────────────────┐
 │                        Your App                               │
 ├──────────────────────────────────────────────────────────────┤
-│  attach() + directives          (Alpine.js model)            │
-│  define() without render        (Stimulus model)             │
-│  define() with <template>       (Web Components model)       │
-│  define() with render fn        (Solid.js model)             │
-│  defineTemplate()               (React model, full re-render)│
-│  defineHeadless() → .styled()   (Radix → shadcn/ui model)   │
+│  Tier 1: data-scope="{ inline }"  (Alpine.js x-data model)  │
+│  Tier 2: jqc.scope('name', fn)    (Alpine.data model)       │
+│  Tier 3: define() / defineAsync() (Full component model)     │
+│  defineTemplate()                 (React model, re-render)   │
+│  defineHeadless() → .styled()     (Radix → shadcn/ui model) │
 ├──────────────────────────────────────────────────────────────┤
-│  signal()  computed()  effect()  batch()   (reactivity)      │
+│  signal()  computed()  effect()  batch()  watch()  nextTick()│
 ├──────────────────────────────────────────────────────────────┤
-│  writable()  readable()  derived()         (stores)          │
+│  resource()                      (async data)                │
 ├──────────────────────────────────────────────────────────────┤
-│  html``  css``  each()  clone()  refs()    (templates)       │
+│  writable()  readable()  derived()  produce() (stores)       │
 ├──────────────────────────────────────────────────────────────┤
-│  data-text  data-val  data-on:click  ...   (directives)      │
+│  html``  css``  each()  clone()  refs()   (templates)        │
 ├──────────────────────────────────────────────────────────────┤
-│  logger  persist  undoable  validate       (middleware)       │
+│  data-text  data-val  data-if  data-for   (directives)       │
+│  data-show  data-transition  data-teleport                   │
+│  data-on:click.prevent.debounce  (15+ modifiers)             │
 ├──────────────────────────────────────────────────────────────┤
-│                    jQuery + Real DOM                           │
+│  registry.boot()  registry.observe()  hydrate()              │
+├──────────────────────────────────────────────────────────────┤
+│  logger  persist  undoable  validate     (middleware)         │
+├──────────────────────────────────────────────────────────────┤
+│                    jQuery + Real DOM                          │
 └──────────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## 3-Tier Component Model
+
+### Tier 1: Inline Scope (Zero JS)
+
+For simple interactive elements. No JS file needed:
+
+```html
+<div data-scope="{ count: 0 }">
+  <span data-text="count"></span>
+  <button data-on:click="count++">+1</button>
+  <button data-on:click="count--">-1</button>
+  <span data-show="count > 5" style="color:green">Over 5!</span>
+</div>
+```
+
+Primitive values in the scope expression are auto-wrapped in signals. Full JavaScript expressions work in all directives.
+
+### Tier 2: Named Scope (One Function)
+
+For reusable components. Register a factory that returns a reactive scope:
+
+```ts
+import { jqc, signal } from 'jqc';
+
+jqc.scope('dropdown', () => ({
+  open: signal(false),
+  toggle() { this.open.value = !this.open.value; },
+  close() { this.open.value = false; },
+}));
+```
+
+```html
+<nav data-scope="dropdown">
+  <button data-on:click="toggle()">
+    Menu <span data-text="open ? '▲' : '▼'"></span>
+  </button>
+  <ul data-show="open" data-on:click.outside="close()" class="dropdown-menu">
+    <li><a href="/profile">Profile</a></li>
+    <li><a href="/settings">Settings</a></li>
+  </ul>
+</nav>
+```
+
+Props via `data-props`:
+```html
+<div data-scope="dropdown" data-props='{"position": "bottom"}'>...</div>
+```
+
+### Tier 3: Full Component (define())
+
+For library-grade components that need lifecycle hooks, middleware, scoped CSS, composables, typed events:
+
+```ts
+const DataTable = define({
+  name: 'data-table',
+  props: {
+    url: { type: 'string', required: true },
+    pageSize: { type: 'number', default: 20 },
+  },
+  setup(ctx) {
+    const page = ctx.signal(0);
+    const theme = ctx.use(useLocalStorage('theme', 'light'));
+
+    ctx.cssVar('--bg', () => theme.value === 'dark' ? '#1a1a1a' : '#fff');
+
+    ctx.effect(() => {
+      console.log(`Fetching page ${page.value} from ${ctx.props.url.value}`);
+    });
+  },
+});
+```
+
+### When to Use Each Tier
+
+| Need | Tier |
+|---|---|
+| Counter, toggle, simple form | Tier 1 (inline) |
+| Dropdown, tabs, accordion | Tier 2 (named scope) |
+| Data table, form builder, editor | Tier 3 (full define()) |
+
+---
+
+## Expression Evaluation
+
+All directives support full JavaScript expressions, not just key lookup:
+
+```html
+<span data-text="count > 0 ? 'Positive' : 'Non-positive'"></span>
+<div data-show="items.length > 0 && !loading"></div>
+<div data-class:highlight="count % 2 === 0"></div>
+<button data-on:click="count = count * 2">Double</button>
+```
+
+Expressions are compiled once and cached. Signals are auto-unwrapped via a scope proxy, so `count` in an expression reads `count.value` transparently.
 
 ---
 
@@ -94,20 +196,43 @@ attach('#counter', () => {
 
 | Directive | Effect |
 |---|---|
-| `data-text="key"` | `$el.text(scope.key)` |
-| `data-html="key"` | `$el.html(scope.key)` |
-| `data-show="key"` | `$el.toggle(!!scope.key)` |
-| `data-hide="key"` | inverse of show |
+| `data-text="expr"` | `$el.text(evaluate(expr))` |
+| `data-html="expr"` | `$el.html(evaluate(expr))` |
+| `data-show="expr"` | `$el.toggle(!!evaluate(expr))` |
+| `data-hide="expr"` | inverse of show |
+| `data-if="expr"` | conditionally add/remove `<template>` content |
+| `data-for="item in items"` | loop over array, clone `<template>` per item |
 | `data-val="key"` | two-way bind to `<input>` / `<select>` |
-| `data-class:name="key"` | `$el.toggleClass('name', !!scope.key)` |
-| `data-attr:name="key"` | `$el.attr('name', scope.key)` |
-| `data-prop:name="key"` | `$el.prop('name', scope.key)` |
-| `data-css:prop="key"` | `$el.css('prop', scope.key)` |
-| `data-on:event="method"` | `$el.on('event', scope.method)` |
+| `data-val.lazy.trim="key"` | with modifiers: `.lazy`, `.debounce.300`, `.number`, `.trim` |
+| `data-class:name="expr"` | `$el.toggleClass('name', !!evaluate(expr))` |
+| `data-attr:name="expr"` | `$el.attr('name', evaluate(expr))` |
+| `data-prop:name="expr"` | `$el.prop('name', evaluate(expr))` |
+| `data-css:prop="expr"` | `$el.css('prop', evaluate(expr))` |
+| `data-on:event="method"` | `$el.on('event', scope.method)` or inline expression |
 | `data-on:click.prevent="m"` | with `.preventDefault()` |
+| `data-transition` | CSS transition for show/hide (default fade+scale) |
+| `data-teleport="selector"` | move `<template>` content to target |
 | `data-ref="name"` | collected into `scope.$refs.name` |
+| `data-cloak` | removed after initialization (add CSS: `[data-cloak]{display:none}`) |
+| `data-ignore` | skip directive processing for subtree |
 
-`data-val` is **two-way**: signal → DOM *and* DOM → signal. Works with `<input>`, `<textarea>`, `<select>`, checkboxes, range sliders.
+**Conditional rendering:**
+```html
+<template data-if="items.length > 0">
+  <h3>Items found!</h3>
+</template>
+```
+
+**List rendering:**
+```html
+<template data-for="item in items" data-key="item.id">
+  <li data-text="item.name"></li>
+</template>
+```
+
+**Event modifiers** (15+): `.prevent`, `.stop`, `.self`, `.once`, `.outside`, `.window`, `.document`, `.debounce.300`, `.throttle.100`, `.enter`, `.escape`, `.space`, `.tab`, `.shift`, `.ctrl`, `.alt`, `.meta`, `.arrow-up`, `.arrow-down`
+
+`data-val` is **two-way**: signal → DOM *and* DOM → signal. Works with `<input>`, `<textarea>`, `<select>`, checkboxes, range sliders. Modifiers: `.lazy`, `.debounce.300`, `.number`, `.trim`.
 
 Custom directives via `registerDirective('tooltip', processor)`.
 
@@ -327,7 +452,7 @@ Template can be a `<template>` selector OR a raw HTML string for when templates 
 ## Reactivity API
 
 ```ts
-import { signal, computed, effect, batch, untracked } from 'jqc';
+import { signal, computed, effect, batch, untracked, watch, nextTick } from 'jqc';
 
 // Writable reactive value
 const count = signal(0);
@@ -357,6 +482,44 @@ effect(() => {
   const a = count.value;                      // tracked
   const b = untracked(() => other.value);     // NOT tracked
 });
+
+// Watch — Vue-style explicit watcher with old/new values
+const stopWatch = watch(count, (newVal, oldVal) => {
+  console.log(`Changed from ${oldVal} to ${newVal}`);
+});
+watch([firstName, lastName], ([f, l], [prevF, prevL]) => { ... });
+watch(count, cb, { immediate: true, once: true });
+
+// nextTick — await DOM updates
+count.value = 42;
+await nextTick();
+// DOM is now updated
+```
+
+---
+
+## Async Data — `resource()`
+
+```ts
+import { resource, signal } from 'jqc';
+
+// Simple fetch (runs once)
+const config = resource(() => fetch('/api/config').then(r => r.json()));
+
+// With reactive source — refetches when userId changes
+const userId = signal(1);
+const user = resource(userId, (id) =>
+  fetch(`/api/users/${id}`).then(r => r.json())
+);
+
+effect(() => {
+  if (user.loading.value) { showSpinner(); return; }
+  if (user.error.value) { showError(user.error.value); return; }
+  renderUser(user.data.value);
+});
+
+user.refetch();              // manual re-trigger
+user.mutate({ name: 'New' }); // optimistic update
 ```
 
 ---
@@ -471,6 +634,14 @@ Shortcuts: `ctx.onMount(fn)` (returns cleanup), `ctx.onDestroy(fn)`
 | `ctx.mountChild(key, def, sel, props)` | Mount child component |
 | `ctx.destroyChild(key)` | Destroy specific child |
 
+### Composables & Props (new)
+
+| Method | Description |
+|---|---|
+| `ctx.use(composable)` | Use a composable function, auto-disposes on destroy |
+| `ctx.props` | Reactive props (each is a Signal) |
+| `ctx.cssVar(name, getter)` | Bind reactive value to CSS custom property |
+
 ### Utility
 
 | Method | Description |
@@ -479,6 +650,72 @@ Shortcuts: `ctx.onMount(fn)` (returns cleanup), `ctx.onDestroy(fn)`
 | `ctx.transition(sel, name, dir)` | CSS transition helper (Vue-style classes) |
 | `ctx.forceUpdate()` | Immediate template re-render |
 | `ctx.onError(handler)` | Error boundary |
+
+---
+
+## CSS Philosophy
+
+**Global CSS by default, scoped CSS opt-in.** Every no-build-step framework (Alpine, Stimulus, HTMX) uses global CSS. Scoped CSS only works well with a compiler.
+
+| CSS Approach | JQC Support | When to Use |
+|---|---|---|
+| Global `.css` files | First-class (default) | Most apps — BEM, Tailwind, any CSS framework |
+| JQC `css`` ` scoped | Opt-in for reusable libs | Component libraries, design systems |
+| CSS custom properties | `ctx.cssVar()` + theming | Theme switching, design tokens |
+| Tailwind utilities | Works alongside JQC | Teams already using Tailwind |
+
+The `css`` ` tagged template now uses **adoptable stylesheets** (`CSSStyleSheet` API) when supported, with `<style>` tag fallback. One parsed sheet shared across all instances.
+
+---
+
+## Registry & Auto-Discovery
+
+```ts
+import { registry } from 'jqc';
+
+// Register scopes (Tier 2)
+registry.scope('dropdown', dropdownFactory);
+
+// Register full components (Tier 3)
+registry.component('ui/data-table', DataTable);
+
+// Register a whole library
+registry.componentAll('ui', { dataTable: DataTable, modal: ModalDef });
+
+// Auto-mount everything on the page
+registry.boot();
+
+// Watch for dynamically added elements (MutationObserver)
+registry.observe();
+
+// Stop watching
+registry.disconnect();
+```
+
+---
+
+## Server Hydration
+
+```html
+<!-- Server renders HTML with data-state -->
+<div data-scope="counter" data-state='{"count": 42}' data-cloak>
+  <span data-text="count">42</span>
+  <button data-on:click="count++">+</button>
+</div>
+```
+
+```ts
+import { registry, hydrate } from 'jqc';
+
+// Auto-hydrate: reads data-state, attaches reactivity without re-render
+registry.hydrate();
+
+// Or manual hydrate with custom setup
+hydrate('#counter', (ctx, state) => {
+  const count = ctx.signal(state.count);
+  ctx.effect(() => ctx.$refs.value.text(count.value));
+});
+```
 
 ---
 
@@ -518,16 +755,28 @@ const analytics: Middleware = {
 |---|---|---|
 | Signals + auto-tracking | Solid.js, Preact Signals | `signal()`, `computed()`, `effect()` |
 | Declarative directives | Alpine.js, Knockout | `data-text`, `data-on:click`, `data-val` |
+| Expression evaluation | Alpine.js, Vue | `evaluate()` with scope proxy |
+| Inline scopes | Alpine.js `x-data` | `data-scope="{ count: 0 }"` |
+| Named scopes | Alpine.data() | `jqc.scope('name', factory)` |
+| Conditional/list render | Vue, Svelte | `data-if`, `data-for` |
+| Watch with old/new | Vue 3 `watch()` | `watch()` with old/new values |
+| Async data | Solid.js `createResource` | `resource()` |
+| Composables | Vue 3 `use*` pattern | `ctx.use(composable)` |
+| Reactive props | Vue 3 `defineProps` | `props: { name: PropDef }` |
+| Reactive CSS vars | Vue 3 `v-bind()` in CSS | `ctx.cssVar()` |
+| Transitions | Vue `<Transition>` | `data-transition`, `ctx.transition()` |
+| Teleport | Vue `<Teleport>` | `data-teleport="selector"` |
 | Attach to existing DOM | Stimulus, Alpine | `attach()`, `define()` without render |
 | `<template>` cloning | Web Components, Lit | `clone()`, `render: '#tpl-id'` |
 | Stores | Svelte | `writable()`, `readable()`, `derived()` |
 | Provide / Inject | Vue 3 | `ctx.provide()`, `ctx.inject()` via DOM walk |
 | Headless → Styled | Radix → shadcn/ui | `defineHeadless()` → `.styled()` |
-| Transition classes | Vue `<Transition>` | `ctx.transition()` |
+| Lazy components | Vue `defineAsyncComponent` | `defineAsync()` |
 | Middleware pipeline | Koa, Redux | `Middleware` with priority |
-| Scoped CSS | CSS Modules, Lit | `css``\` tagged template |
+| Adoptable stylesheets | Lit | `css`` ` with `CSSStyleSheet` API |
 | Reactive lists | Solid `<For>` | `each()` with keyed diffing |
-| Auto-discovery | Stimulus, Turbo | `register()` + `boot()` |
+| Auto-discovery | Stimulus, Turbo | `registry.boot()` + `registry.observe()` |
+| Server hydration | Astro, Vue SSR | `hydrate()`, `data-state` |
 
 ---
 
@@ -535,15 +784,17 @@ const analytics: Middleware = {
 
 ```
 src/
-├── reactivity.ts   ← signal, computed, effect, batch, untracked    (273 lines)
-├── stores.ts       ← writable, readable, derived, produce          (216 lines)
-├── template.ts     ← html``, css``, each(), clone(), refs()        (391 lines)
-├── directives.ts   ← attach(), register(), boot(), registerDirective() (445 lines)
-├── core.ts         ← ComponentContext, define, defineTemplate,      (1049 lines)
-│                      defineHeadless, middleware
-├── examples.ts     ← Every pattern demonstrated                    (504 lines)
-└── index.ts        ← barrel export                                 (79 lines)
-                                                              Total: 2957 lines
+├── reactivity.ts   ← signal, computed, effect, batch, watch, nextTick
+├── async.ts        ← resource() async data primitive
+├── stores.ts       ← writable, readable, derived, produce (deep clone)
+├── template.ts     ← html``, css`` (adoptable stylesheets), each(), clone(), refs()
+├── directives.ts   ← expression engine, scope proxy, all directives,
+│                      scope registry, enhanced registry, attach/boot
+├── core.ts         ← ComponentContext (use/props/cssVar), define, defineTemplate,
+│                      defineHeadless, defineAsync, middleware
+├── hydrate.ts      ← hydrate() for server-rendered DOM
+├── examples.ts     ← All 3 tiers + new features demonstrated
+└── index.ts        ← barrel export
 ```
 
 ## License
