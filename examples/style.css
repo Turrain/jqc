@@ -31,62 +31,59 @@ h2 { font-size: 1rem; color: #666; margin-bottom: 0.75rem; }
 }
 
 /* ─────────────────────────────────────────────
-   Shared calendar base
+   1. Minimal — bare bones, browser defaults
    ───────────────────────────────────────────── */
 
-.cal-header {
+.cal-minimal .cal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.5rem;
 }
 
-.cal-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 0.75rem;
+.cal-minimal .cal-header button {
+  background: none;
+  border: 1px solid #ccc;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.cal-minimal .cal-footer {
+  margin-top: 0.5rem;
   font-size: 0.85rem;
 }
 
-table {
+.cal-minimal .cal-footer button {
+  background: none;
+  border: 1px solid #ccc;
+  padding: 2px 8px;
+  cursor: pointer;
+  margin-right: 0.5rem;
+}
+
+.cal-minimal table {
   width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
   font-size: 0.85rem;
 }
 
-th {
+.cal-minimal th {
   padding: 4px;
   text-align: center;
-  font-weight: 600;
   font-size: 0.75rem;
-  color: #999;
-  text-transform: uppercase;
+  color: #666;
 }
 
-td.cal-day {
-  padding: 6px 4px;
+.cal-minimal td.cal-day {
+  padding: 4px;
   text-align: center;
   cursor: pointer;
-  border-radius: 6px;
-  transition: background 0.1s;
 }
 
-td.cal-day:hover { background: #f0f0f0; }
-td.cal-outside { color: #ccc; }
-td.cal-today { font-weight: 700; color: #2563eb; }
-td.cal-selected { background: #2563eb; color: white !important; }
-td.cal-selected:hover { background: #1d4ed8; }
-td.cal-weekend { color: #ef4444; }
-td.cal-weekend.cal-outside { color: #f5c2c2; }
-td.cal-weekend.cal-selected { color: white !important; }
-
-/* ─────────────────────────────────────────────
-   1. Minimal — no extra styles needed
-   ───────────────────────────────────────────── */
-
-/* Inherits base styles above. Done. */
+.cal-minimal td.cal-day:hover { background: #eee; }
+.cal-minimal td.cal-outside { color: #ccc; }
+.cal-minimal td.cal-today { font-weight: bold; }
+.cal-minimal td.cal-selected { background: #333; color: white; }
 
 /* ─────────────────────────────────────────────
    2. Styled — clean modern card
@@ -97,6 +94,9 @@ td.cal-weekend.cal-selected { color: white !important; }
 }
 
 .cal-styled .cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   background: #2563eb;
   color: white;
   margin: -1.5rem -1.5rem 1rem;
@@ -124,14 +124,46 @@ td.cal-weekend.cal-selected { color: white !important; }
 
 .cal-styled .cal-nav:hover { background: rgba(255,255,255,0.2); }
 
-.cal-styled td.cal-day { padding: 8px 4px; }
-.cal-styled td.cal-today {
-  background: #dbeafe;
-  color: #2563eb;
+.cal-styled table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.85rem;
 }
-.cal-styled td.cal-today.cal-selected {
-  background: #2563eb;
-  color: white !important;
+
+.cal-styled th {
+  padding: 4px;
+  text-align: center;
+  font-weight: 600;
+  font-size: 0.75rem;
+  color: #999;
+  text-transform: uppercase;
+}
+
+.cal-styled td.cal-day {
+  padding: 8px 4px;
+  text-align: center;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 0.1s;
+}
+
+.cal-styled td.cal-day:hover { background: #f0f0f0; }
+.cal-styled td.cal-outside { color: #ccc; }
+.cal-styled td.cal-today { background: #dbeafe; color: #2563eb; font-weight: 700; }
+.cal-styled td.cal-today.cal-selected { background: #2563eb; color: white; }
+.cal-styled td.cal-selected { background: #2563eb; color: white; }
+.cal-styled td.cal-selected:hover { background: #1d4ed8; }
+.cal-styled td.cal-weekend { color: #ef4444; }
+.cal-styled td.cal-weekend.cal-outside { color: #f5c2c2; }
+.cal-styled td.cal-weekend.cal-selected { color: white; }
+
+.cal-styled .cal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.75rem;
+  font-size: 0.85rem;
 }
 
 .cal-styled .cal-today-btn {
@@ -162,7 +194,6 @@ td.cal-weekend.cal-selected { color: white !important; }
 
 .cal-picker-input {
   display: flex;
-  gap: 0;
 }
 
 .cal-picker-input input {
@@ -207,7 +238,12 @@ td.cal-weekend.cal-selected { color: white !important; }
   z-index: 100;
 }
 
-.cal-picker-dropdown .cal-header { margin-bottom: 0.5rem; }
+.cal-picker-dropdown .cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+}
 
 .cal-picker-dropdown .cal-nav {
   background: none;
@@ -223,9 +259,38 @@ td.cal-weekend.cal-selected { color: white !important; }
 
 .cal-picker-dropdown .cal-nav:hover { background: #f0f0f0; }
 
+.cal-picker-dropdown table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.85rem;
+}
+
+.cal-picker-dropdown th {
+  padding: 4px;
+  text-align: center;
+  font-size: 0.75rem;
+  color: #999;
+}
+
+.cal-picker-dropdown td.cal-day {
+  padding: 6px 4px;
+  text-align: center;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 0.1s;
+}
+
+.cal-picker-dropdown td.cal-day:hover { background: #f0f0f0; }
+.cal-picker-dropdown td.cal-outside { color: #ccc; }
+.cal-picker-dropdown td.cal-today { font-weight: 700; color: #2563eb; }
+.cal-picker-dropdown td.cal-selected { background: #2563eb; color: white; }
+.cal-picker-dropdown td.cal-selected:hover { background: #1d4ed8; }
+
 .cal-picker-dropdown .cal-footer {
   display: flex;
   gap: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 .cal-picker-dropdown .cal-footer button {
