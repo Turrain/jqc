@@ -1,0 +1,273 @@
+/**
+ * JQC Reactivity — Signal-based fine-grained reactivity.
+ *
+ * Inspired by: Solid.js signals, Preact Signals, Vue 3 reactivity core.
+ *
+ * Core idea: instead of "change state → re-render everything",
+ * we do "change signal → only the effects that read it re-run."
+ * Combined with jQuery selectors, this gives us surgical DOM updates
+ * without a virtual DOM.
+ *
+ * ```ts
+ * const count = signal(0);
+ * effect(() => {
+ *   $('.count').text(count.value);  // re-runs ONLY when count changes
+ * });
+ * count.value = 5;  // ← triggers the effect above, nothing else
+ * ```
+ */
+
+// ─────────────────────────────────────────────
+// Tracking context
+// ─────────────────────────────────────────────
+
+let _activeEffect: ReactiveEffect | null = null;
+let _batchDepth = 0;
+const _pendingEffects = new Set<ReactiveEffect>();
+
+// ─────────────────────────────────────────────
+// Signal<T> — reactive primitive
+// ─────────────────────────────────────────────
+
+export class Signal<T> {
+  private _value: T;
+  private _subscribers = new Set<ReactiveEffect>();
+  private _equals: (a: T, b: T) => boolean;
+
+  constructor(value: T, equals?: (a: T, b: T) => boolean) {
+    this._value = value;
+    this._equals = equals ?? Object.is;
+  }
+
+  /** Read value. If inside an effect, auto-subscribes. */
+  get value(): T {
+    if (_activeEffect) {
+      this._subscribers.add(_activeEffect);
+      _activeEffect.dependencies.add(this);
+    }
+    return this._value;
+  }
+
+  /** Write value. Notifies subscribers if changed. */
+  set value(next: T) {
+    if (this._equals(this._value, next)) return;
+    this._value = next;
+    this._notify();
+  }
+
+  /** Functional update — like React's setState(prev => ...) */
+  update(fn: (prev: T) => T): void {
+    this.value = fn(this._value);
+  }
+
+  /** Read without subscribing (useful for one-off reads in event handlers) */
+  peek(): T {
+    return this._value;
+  }
+
+  /** Number of active subscribers (useful for debugging) */
+  get subscriberCount(): number {
+    return this._subscribers.size;
+  }
+
+  /** @internal */
+  _removeSubscriber(effect: ReactiveEffect): void {
+    this._subscribers.delete(effect);
+  }
+
+  private _notify(): void {
+    for (const sub of this._subscribers) {
+      if (_batchDepth > 0) {
+        _pendingEffects.add(sub);
+      } else {
+        sub.run();
+      }
+    }
+  }
+}
+
+// ─────────────────────────────────────────────
+// Computed<T> — derived reactive value (memoized)
+// ─────────────────────────────────────────────
+
+export class Computed<T> extends Signal<T> {
+  private _fn: () => T;
+  private _dirty = true;
+  private _effect: ReactiveEffect;
+
+  constructor(fn: () => T, equals?: (a: T, b: T) => boolean) {
+    super(undefined as T, equals);
+    this._fn = fn;
+
+    // Internal effect that marks us dirty when deps change
+    this._effect = new ReactiveEffect(() => {
+      this._dirty = true;
+      // Propagate to OUR subscribers
+      (this as any)._notify();
+    });
+  }
+
+  override get value(): T {
+    // Auto-track if inside another effect
+    if (_activeEffect) {
+      (this as any)._subscribers.add(_activeEffect);
+      _activeEffect.dependencies.add(this as any);
+    }
+
+    if (this._dirty) {
+      const prev = _activeEffect;
+      _activeEffect = this._effect;
+      this._effect.cleanup();
+      try {
+        (this as any)._value = this._fn();
+      } finally {
+        _activeEffect = prev;
+      }
+      this._dirty = false;
+    }
+    return (this as any)._value;
+  }
+
+  override set value(_: T) {
+    throw new Error('Cannot set a computed signal directly');
+  }
+
+  override peek(): T {
+    if (this._dirty) {
+      // Re-compute without tracking
+      (this as any)._value = this._fn();
+      this._dirty = false;
+    }
+    return (this as any)._value;
+  }
+
+  dispose(): void {
+    this._effect.dispose();
+  }
+}
+
+// ─────────────────────────────────────────────
+// ReactiveEffect — side effect with auto-tracking
+// ─────────────────────────────────────────────
+
+export class ReactiveEffect {
+  private _fn: () => void | (() => void);
+  private _cleanupFn: (() => void) | null = null;
+  private _active = true;
+  dependencies = new Set<Signal<any>>();
+
+  constructor(fn: () => void | (() => void)) {
+    this._fn = fn;
+  }
+
+  run(): void {
+    if (!this._active) return;
+    this.cleanup();
+
+    const prev = _activeEffect;
+    _activeEffect = this;
+    // Clear old deps so we re-track fresh
+    for (const dep of this.dependencies) dep._removeSubscriber(this);
+    this.dependencies.clear();
+
+    try {
+      const result = this._fn();
+      // If the effect returns a function, treat it as cleanup (React useEffect style)
+      if (typeof result === 'function') {
+        this._cleanupFn = result;
+      }
+    } finally {
+      _activeEffect = prev;
+    }
+  }
+
+  cleanup(): void {
+    this._cleanupFn?.();
+    this._cleanupFn = null;
+  }
+
+  dispose(): void {
+    this._active = false;
+    this.cleanup();
+    for (const dep of this.dependencies) dep._removeSubscriber(this);
+    this.dependencies.clear();
+  }
+}
+
+// ─────────────────────────────────────────────
+// Public API — factory functions
+// ─────────────────────────────────────────────
+
+/** Create a reactive signal */
+export function signal<T>(value: T, equals?: (a: T, b: T) => boolean): Signal<T> {
+  return new Signal(value, equals);
+}
+
+/** Create a computed (derived) signal */
+export function computed<T>(fn: () => T, equals?: (a: T, b: T) => boolean): Computed<T> {
+  return new Computed(fn, equals);
+}
+
+/**
+ * Create a reactive effect.
+ * The function runs immediately, then re-runs whenever any signal it read changes.
+ * Optionally return a cleanup function (runs before each re-execution and on dispose).
+ *
+ * ```ts
+ * const stop = effect(() => {
+ *   console.log(count.value);
+ *   return () => console.log('cleaning up');
+ * });
+ * stop(); // dispose
+ * ```
+ */
+export function effect(fn: () => void | (() => void)): () => void {
+  const e = new ReactiveEffect(fn);
+  e.run();
+  return () => e.dispose();
+}
+
+/**
+ * Batch multiple signal updates — effects run once after the batch completes.
+ *
+ * ```ts
+ * batch(() => {
+ *   firstName.value = 'John';
+ *   lastName.value = 'Doe';
+ * }); // effects depending on either run ONCE here, not twice
+ * ```
+ */
+export function batch(fn: () => void): void {
+  _batchDepth++;
+  try {
+    fn();
+  } finally {
+    _batchDepth--;
+    if (_batchDepth === 0) {
+      const pending = [..._pendingEffects];
+      _pendingEffects.clear();
+      for (const e of pending) e.run();
+    }
+  }
+}
+
+/**
+ * Run a function without tracking signal reads.
+ * Useful inside effects when you need to read a signal without subscribing.
+ *
+ * ```ts
+ * effect(() => {
+ *   const a = count.value;        // tracked
+ *   const b = untracked(() => other.value);  // NOT tracked
+ * });
+ * ```
+ */
+export function untracked<T>(fn: () => T): T {
+  const prev = _activeEffect;
+  _activeEffect = null;
+  try {
+    return fn();
+  } finally {
+    _activeEffect = prev;
+  }
+}
