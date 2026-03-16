@@ -13,11 +13,13 @@
  *   H. AUTO-BOOT             — Register + auto-discover components on page.
  */
 
-import { define, defineTemplate, defineHeadless, logger, persist, undoable, validate } from './core';
-import { signal, computed, batch } from './reactivity';
+import { define, defineTemplate, defineHeadless, defineAsync, logger, persist, undoable, validate } from './core';
+import { signal, computed, batch, watch, nextTick } from './reactivity';
+import { resource } from './async';
 import { writable, readable, derived } from './stores';
 import { html, css, each, clone, refs } from './template';
-import { attach, register, boot, registerDirective } from './directives';
+import { attach, register, boot, registerDirective, registry, jqc } from './directives';
+import { hydrate } from './hydrate';
 import type { Signal } from './reactivity';
 
 // ╔═══════════════════════════════════════════════════════════════╗
@@ -500,5 +502,351 @@ export const UserBadge = define({
  *   return { name, msg: computed(() => name.value ? `Hello, ${name.value}!` : 'Hello!') };
  * });
  * $(boot); // auto-discovers all [data-jqc] on DOM ready
+ * ```
+ */
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  I. TIER 1 — Inline data-scope (Zero JS)                     ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * No JS file needed. Expression engine handles everything.
+ *
+ * ```html
+ * <div data-scope="{ count: 0 }">
+ *   <span data-text="count"></span>
+ *   <button data-on:click="count++">+1</button>
+ *   <button data-on:click="count--">-1</button>
+ *   <span data-show="count > 5" style="color:green">Over 5!</span>
+ * </div>
+ *
+ * <!-- Search filter — fully inline -->
+ * <div data-scope="{ search: '', items: ['Apple', 'Banana', 'Cherry'] }">
+ *   <input data-val="search" placeholder="Filter...">
+ *   <template data-for="item in items">
+ *     <div data-text="item"></div>
+ *   </template>
+ * </div>
+ * ```
+ */
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  J. TIER 2 — Named Scope (One Function)                      ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * ```html
+ * <nav data-scope="dropdown" class="dropdown">
+ *   <button data-on:click="toggle()">
+ *     Menu <span data-text="open ? '▲' : '▼'"></span>
+ *   </button>
+ *   <ul data-show="open" data-on:click.outside="close()">
+ *     <li><a href="/profile">Profile</a></li>
+ *     <li><a href="/settings">Settings</a></li>
+ *   </ul>
+ * </nav>
+ * ```
+ */
+jqc.scope('dropdown', () => ({
+  open: signal(false),
+  toggle() { (this as any).open.value = !(this as any).open.value; },
+  close() { (this as any).open.value = false; },
+}));
+
+/**
+ * ```html
+ * <div data-scope="accordion">
+ *   <button data-on:click="toggle(0)">Section 1</button>
+ *   <div data-show="active === 0">Content 1</div>
+ *   <button data-on:click="toggle(1)">Section 2</button>
+ *   <div data-show="active === 1">Content 2</div>
+ * </div>
+ * ```
+ */
+jqc.scope('accordion', () => {
+  const active = signal<number | null>(null);
+  return {
+    active,
+    toggle(index: number) { active.value = active.peek() === index ? null : index; },
+  };
+});
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  K. EXPRESSION EVALUATION EXAMPLES                           ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * Expressions work in all directives — not just key lookup.
+ *
+ * ```html
+ * <div id="expr-demo">
+ *   <span data-text="count > 0 ? 'Positive' : count < 0 ? 'Negative' : 'Zero'"></span>
+ *   <div data-class:highlight="count % 2 === 0">Even number highlight</div>
+ *   <div data-show="count >= 10 && count <= 20">In range [10, 20]</div>
+ *   <input data-val="count" type="range" min="-50" max="50" />
+ *   <button data-on:click="count = 0">Reset</button>
+ *   <button data-on:click="count = count * 2">Double</button>
+ * </div>
+ * ```
+ */
+export function mountExpressionDemo() {
+  return attach('#expr-demo', () => {
+    const count = signal(0);
+    return { count };
+  });
+}
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  L. DATA-IF / DATA-FOR                                       ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * ```html
+ * <div id="list-demo">
+ *   <template data-if="items.length > 0">
+ *     <h3>Items:</h3>
+ *   </template>
+ *
+ *   <template data-for="item in items" data-key="item.id">
+ *     <div>
+ *       <span data-text="item.name"></span>
+ *       <small data-text="'#' + item.id"></small>
+ *     </div>
+ *   </template>
+ *
+ *   <template data-if="items.length === 0">
+ *     <p>No items yet.</p>
+ *   </template>
+ *
+ *   <button data-on:click="addItem()">Add Item</button>
+ * </div>
+ * ```
+ */
+export function mountListDemo() {
+  return attach('#list-demo', () => {
+    let nextId = 1;
+    const items = signal<Array<{ id: number; name: string }>>([]);
+    return {
+      items,
+      addItem() {
+        items.update(list => [...list, { id: nextId++, name: `Item ${nextId - 1}` }]);
+      },
+    };
+  });
+}
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  M. ENHANCED EVENT MODIFIERS                                  ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * ```html
+ * <div id="modifier-demo">
+ *   <!-- Key modifiers -->
+ *   <input data-on:keydown.enter="submitSearch()" data-val="query"
+ *          placeholder="Press Enter to search" />
+ *
+ *   <!-- Debounced input -->
+ *   <input data-on:input.debounce.300="onSearch()" placeholder="Debounced search" />
+ *
+ *   <!-- Click outside -->
+ *   <div data-show="menuOpen" data-on:click.outside="menuOpen = false">
+ *     Dropdown menu (click outside to close)
+ *   </div>
+ *
+ *   <!-- Window-level listener -->
+ *   <div data-on:scroll.window.throttle.100="onScroll()">
+ *     Scroll position: <span data-text="scrollY"></span>
+ *   </div>
+ *
+ *   <!-- Ctrl+S shortcut -->
+ *   <div data-on:keydown.ctrl.enter.window="save()">Press Ctrl+Enter to save</div>
+ * </div>
+ * ```
+ */
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  N. WATCH / NEXTTICK / RESOURCE                               ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * watch() — old/new values, lazy by default.
+ */
+export function watchExample() {
+  const count = signal(0);
+
+  // Watch a single signal
+  const stop = watch(count, (newVal, oldVal) => {
+    console.log(`count changed: ${oldVal} → ${newVal}`);
+  });
+
+  // Watch with immediate
+  watch(count, (val) => {
+    console.log(`count is now: ${val}`);
+  }, { immediate: true });
+
+  // Watch multiple
+  const firstName = signal('John');
+  const lastName = signal('Doe');
+  watch([firstName, lastName], ([f, l], [prevF, prevL]) => {
+    console.log(`Name: ${prevF} ${prevL} → ${f} ${l}`);
+  });
+
+  return { count, stop, firstName, lastName };
+}
+
+/**
+ * nextTick() — await DOM updates.
+ */
+export async function nextTickExample() {
+  const count = signal(0);
+
+  count.value = 42;
+  await nextTick();
+  // DOM is now updated
+  console.log('DOM updated after nextTick');
+}
+
+/**
+ * resource() — async data fetching with reactive source.
+ */
+export function resourceExample() {
+  const userId = signal(1);
+
+  // Fetches whenever userId changes
+  const user = resource(userId, (id) =>
+    fetch(`/api/users/${id}`).then(r => r.json())
+  );
+
+  // Simple fetch (no source)
+  const config = resource(() =>
+    fetch('/api/config').then(r => r.json())
+  );
+
+  return { userId, user, config };
+}
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  O. TIER 3 — Full Component with ctx.use(), props, cssVar()  ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * Composable: reusable behavior as a function.
+ */
+function useLocalStorage<T>(key: string, initial: T) {
+  return (ctx: any) => {
+    const state = ctx.signal(initial);
+    ctx.hook('mounted', () => {
+      try {
+        const saved = localStorage.getItem(key);
+        if (saved) state.value = JSON.parse(saved);
+      } catch { /* ignore */ }
+    });
+    ctx.effect(() => {
+      localStorage.setItem(key, JSON.stringify(state.value));
+    });
+    return state;
+  };
+}
+
+/**
+ * ```html
+ * <div id="data-table" data-props='{"url": "/api/users", "pageSize": 10}'></div>
+ * ```
+ */
+export const DataViewer = define({
+  name: 'data-viewer',
+  props: {
+    url: { type: 'string', required: true },
+    pageSize: { type: 'number', default: 20 },
+  },
+  setup(ctx) {
+    const page = ctx.signal(0);
+    const theme = ctx.use(useLocalStorage('data-viewer-theme', 'light'));
+
+    // Reactive CSS custom properties
+    ctx.cssVar('--bg', () => theme.value === 'dark' ? '#1a1a1a' : '#ffffff');
+    ctx.cssVar('--text', () => theme.value === 'dark' ? '#e0e0e0' : '#333333');
+
+    ctx.effect(() => {
+      console.log(`Fetching page ${page.value} from ${ctx.props.url.value}`);
+    });
+
+    ctx.on('click', '.next', () => page.update(p => p + 1));
+    ctx.on('click', '.prev', () => page.update(p => Math.max(0, p - 1)));
+    ctx.on('click', '.toggle-theme', () => {
+      theme.value = theme.peek() === 'dark' ? 'light' : 'dark';
+    });
+  },
+});
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  P. DEFINE ASYNC — Lazy Component Loading                     ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * ```ts
+ * const HeavyEditor = defineAsync({
+ *   loader: () => import('./editor').then(m => m.Editor),
+ *   loading: () => '<div class="skeleton">Loading editor...</div>',
+ *   error: (err) => `<div class="error">Failed: ${err.message}</div>`,
+ *   timeout: 10000,
+ * });
+ *
+ * HeavyEditor.mount($('#editor'));
+ * ```
+ */
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  Q. REGISTRY + OBSERVE                                        ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * ```ts
+ * // Register scopes (Tier 2)
+ * registry.scope('dropdown', dropdownFactory);
+ * registry.scope('tabs', tabsFactory);
+ *
+ * // Register full components (Tier 3)
+ * registry.component('ui/data-table', DataTable);
+ * registry.component('ui/modal', ModalDef);
+ *
+ * // Register all under namespace
+ * registry.componentAll('ui', { dataTable: DataTable, modal: ModalDef });
+ *
+ * // Auto-mount everything on page
+ * registry.boot();
+ *
+ * // Watch for dynamically added elements
+ * registry.observe();
+ *
+ * // Later: stop watching
+ * registry.disconnect();
+ * ```
+ */
+
+// ╔═══════════════════════════════════════════════════════════════╗
+// ║  R. HYDRATION — Server-Rendered DOM                           ║
+// ╚═══════════════════════════════════════════════════════════════╝
+
+/**
+ * ```html
+ * <!-- Server renders this -->
+ * <div data-scope="counter" data-state='{"count": 42}' data-cloak>
+ *   <span data-text="count">42</span>
+ *   <button data-on:click="count++">+</button>
+ * </div>
+ * ```
+ *
+ * ```ts
+ * // Option 1: Auto-hydrate via registry
+ * registry.hydrate();
+ *
+ * // Option 2: Manual hydrate with custom setup
+ * hydrate('#counter', (ctx, state) => {
+ *   const count = ctx.signal(state.count);
+ *   ctx.effect(() => ctx.$refs.value.text(count.value));
+ *   ctx.on('click', '[data-ref="inc"]', () => count.update(n => n + 1));
+ * });
  * ```
  */
