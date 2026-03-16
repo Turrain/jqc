@@ -13,7 +13,7 @@
  *   H. AUTO-BOOT             — Register + auto-discover components on page.
  */
 
-import { define, defineTemplate, defineHeadless, defineAsync, logger, persist, undoable, validate } from './core';
+import { define, defineTemplate, defineAsync, logger, persist, undoable, validate } from './core';
 import { signal, computed, batch, watch, nextTick } from './reactivity';
 import { resource } from './async';
 import { writable, readable, derived } from './stores';
@@ -385,78 +385,73 @@ export const TodoApp = define({
 });
 
 // ╔═══════════════════════════════════════════════════════════════╗
-// ║  F. HEADLESS → STYLED                                       ║
+// ║  F. COMPOSABLE TABS — HTML in page, behavior via ctx.use()   ║
 // ╚═══════════════════════════════════════════════════════════════╝
 
-interface TabsState {
-  activeIndex: number;
-  tabs: Array<{ id: string; label: string; content: string }>;
+/**
+ * Reusable keyboard nav + ARIA behavior as a composable.
+ * No HTML strings. No CSS strings. Just behavior.
+ */
+function useKeyboardNav(ctx: any, selector: string) {
+  ctx.on('keydown', selector, function (this: HTMLElement, e: JQuery.KeyDownEvent) {
+    const items = ctx.$root.find(selector);
+    const idx = items.index(this);
+    const len = items.length;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % len;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + len) % len;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = len - 1;
+    if (next >= 0) { e.preventDefault(); items.eq(next).trigger('focus').trigger('click'); }
+  });
 }
 
-interface TabsSlots {
-  [key: string]: Record<string, any>;
-  tabList: {
-    tabs: Array<{ id: string; label: string; isActive: boolean; attrs: string }>;
+/**
+ * HTML (in your .html file — zero JS templates):
+ * ```html
+ * <div data-scope="tabs" class="tabs">
+ *   <div role="tablist">
+ *     <button data-on:click="select(0)" data-class:active="active === 0"
+ *             role="tab" data-attr:aria-selected="active === 0"
+ *             data-attr:tabindex="active === 0 ? 0 : -1">Tab 1</button>
+ *     <button data-on:click="select(1)" data-class:active="active === 1"
+ *             role="tab" data-attr:aria-selected="active === 1"
+ *             data-attr:tabindex="active === 1 ? 0 : -1">Tab 2</button>
+ *   </div>
+ *   <div data-show="active === 0" role="tabpanel">Panel 1 content</div>
+ *   <div data-show="active === 1" role="tabpanel">Panel 2 content</div>
+ * </div>
+ * ```
+ *
+ * CSS (in your .css file — global, not in JS):
+ * ```css
+ * .tabs [role="tablist"] { display: flex; border-bottom: 1px solid #e0e0e0; }
+ * .tabs [role="tab"] { padding: 12px 24px; border: none; background: none; cursor: pointer; }
+ * .tabs [role="tab"].active { color: #1a73e8; border-bottom: 3px solid #1a73e8; }
+ * .tabs [role="tabpanel"] { padding: 20px 4px; }
+ * ```
+ */
+jqc.scope('tabs', ($el) => {
+  const active = signal(0);
+
+  // Composable: keyboard nav for tab triggers
+  // (in a real app this would be ctx.use(useKeyboardNav) inside define())
+  $el.on('keydown', '[role="tab"]', function (e: JQuery.KeyDownEvent) {
+    const tabs = $el.find('[role="tab"]');
+    const idx = tabs.index(this);
+    const len = tabs.length;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % len;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + len) % len;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = len - 1;
+    if (next >= 0) { e.preventDefault(); tabs.eq(next).trigger('focus').trigger('click'); }
+  });
+
+  return {
+    active,
+    select(index: number) { active.value = index; },
   };
-  panel: { id: string; content: string; attrs: string };
-}
-
-export const HeadlessTabs = defineHeadless<TabsState, TabsSlots>({
-  name: 'tabs',
-  defaultState: () => ({ activeIndex: 0, tabs: [] }),
-
-  setup(ctx) {
-    ctx.on('click', '[data-tab-trigger]', function () {
-      ctx.setState({ activeIndex: +$(this).attr('data-tab-index')! });
-    });
-    ctx.on('keydown', '[data-tab-trigger]', function (e) {
-      const triggers = ctx.$root.find('[data-tab-trigger]');
-      const idx = triggers.index(this);
-      const len = triggers.length;
-      let next = -1;
-      const key = (e as JQuery.KeyDownEvent).key;
-      if (key === 'ArrowRight') next = (idx + 1) % len;
-      else if (key === 'ArrowLeft') next = (idx - 1 + len) % len;
-      else if (key === 'Home') next = 0;
-      else if (key === 'End') next = len - 1;
-      if (next >= 0) { e.preventDefault(); triggers.eq(next).trigger('focus').trigger('click'); }
-    });
-  },
-
-  slots(state) {
-    const a = state.tabs[state.activeIndex];
-    return {
-      tabList: {
-        tabs: state.tabs.map((tab, i) => ({
-          id: tab.id, label: tab.label, isActive: i === state.activeIndex,
-          attrs: `data-tab-trigger data-tab-index="${i}" role="tab" id="tab-${tab.id}" aria-selected="${i === state.activeIndex}" aria-controls="panel-${tab.id}" tabindex="${i === state.activeIndex ? 0 : -1}"`,
-        })),
-      },
-      panel: {
-        id: a?.id ?? '', content: a?.content ?? '',
-        attrs: `role="tabpanel" id="panel-${a?.id ?? ''}" aria-labelledby="tab-${a?.id ?? ''}" tabindex="0"`,
-      },
-    };
-  },
-
-  template: (r) => html`<div class="tabs"><div role="tablist">${r.tabList}</div><div>${r.panel}</div></div>`,
-});
-
-export const MaterialTabs = HeadlessTabs.styled({
-  name: 'tabs-material',
-  defaultTheme: { active: '#1a73e8', text: '#5f6368', border: '#e0e0e0', font: 'system-ui' },
-  css: (t, s) => `
-    .${s} [role="tablist"] { display:flex; border-bottom:1px solid ${t.border}; font-family:${t.font}; }
-    .${s} [data-tab-trigger] { padding:12px 24px; border:none; background:none; color:${t.text}; cursor:pointer; font-size:14px; font-weight:500; position:relative; transition:color .2s; }
-    .${s} [data-tab-trigger][aria-selected="true"] { color:${t.active}; }
-    .${s} [data-tab-trigger][aria-selected="true"]::after { content:''; position:absolute; bottom:-1px; left:0; right:0; height:3px; background:${t.active}; border-radius:3px 3px 0 0; }
-    .${s} [data-tab-trigger]:hover { background:rgba(26,115,232,.04); }
-    .${s} [role="tabpanel"] { padding:20px 4px; font-family:${t.font}; }
-  `,
-  slots: () => ({
-    tabList: ({ tabs }) => tabs.map(t => html`<button ${t.attrs}>${t.label}</button>`).join(''),
-    panel: ({ content, attrs }) => html`<div ${attrs}>${content}</div>`,
-  }),
 });
 
 // ╔═══════════════════════════════════════════════════════════════╗

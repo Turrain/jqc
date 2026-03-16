@@ -37,7 +37,6 @@ re-runs and calls `$('.price').text(newValue)`. That's it.
 │  Tier 2: jqc.scope('name', fn)    (Alpine.data model)       │
 │  Tier 3: define() / defineAsync() (Full component model)     │
 │  defineTemplate()                 (React model, re-render)   │
-│  defineHeadless() → .styled()     (Radix → shadcn/ui model) │
 ├──────────────────────────────────────────────────────────────┤
 │  signal()  computed()  effect()  batch()  watch()  nextTick()│
 ├──────────────────────────────────────────────────────────────┤
@@ -557,36 +556,58 @@ ctx.effect(() => {
 
 ---
 
-## Headless → Styled
+## Composable Behaviors
 
-Separate behavior + a11y from visuals. Consumer provides rendering.
+Reusable behavior as plain functions. No HTML strings. No CSS-in-JS. Just behavior.
 
 ```ts
-const HeadlessTabs = defineHeadless<TabsState, TabsSlots>({
-  name: 'tabs',
-  defaultState: () => ({ activeIndex: 0, tabs: [] }),
-  setup(ctx) { /* keyboard nav, ARIA management */ },
-  slots(state) { /* returns data + attrs per slot, no HTML */ },
-  template: (rendered) => html`<div>${rendered.tabList}${rendered.panel}</div>`,
-});
-
-// Consumer: full visual control
-HeadlessTabs.mount($('#tabs'), {
-  tabList: ({ tabs }) => tabs.map(t =>
-    html`<button ${t.attrs} class="${t.isActive ? 'active' : ''}">${t.label}</button>`
-  ).join(''),
-  panel: ({ content, attrs }) => html`<div ${attrs}>${content}</div>`,
-}, { tabs: [...] });
-
-// Or wrap it as a styled component — batteries included:
-const MaterialTabs = HeadlessTabs.styled({
-  defaultTheme: { activeColor: '#1a73e8' },
-  css: (theme, scope) => `...`,
-  slots: (theme) => ({ tabList: ..., panel: ... }),
-});
-
-MaterialTabs.mount($('#tabs'), { tabs: [...] });
+// useKeyboardNav.ts — pure behavior, no markup
+function useKeyboardNav(ctx, selector) {
+  ctx.on('keydown', selector, function (e) {
+    const items = ctx.$root.find(selector);
+    const idx = items.index(this);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % items.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + items.length) % items.length;
+    if (next >= 0) { e.preventDefault(); items.eq(next).trigger('focus').trigger('click'); }
+  });
+}
 ```
+
+```html
+<!-- tabs.html — all markup lives here -->
+<div data-scope="tabs" class="tabs">
+  <div role="tablist">
+    <button data-on:click="select(0)" data-class:active="active === 0"
+            role="tab" data-attr:aria-selected="active === 0">Tab 1</button>
+    <button data-on:click="select(1)" data-class:active="active === 1"
+            role="tab" data-attr:aria-selected="active === 1">Tab 2</button>
+  </div>
+  <div data-show="active === 0" role="tabpanel">Panel 1</div>
+  <div data-show="active === 1" role="tabpanel">Panel 2</div>
+</div>
+```
+
+```css
+/* tabs.css — all styles live here */
+.tabs [role="tablist"] { display: flex; border-bottom: 1px solid #e0e0e0; }
+.tabs [role="tab"] { padding: 12px 24px; border: none; background: none; cursor: pointer; }
+.tabs [role="tab"].active { color: #1a73e8; border-bottom: 3px solid #1a73e8; }
+.tabs [role="tabpanel"] { padding: 20px 4px; }
+```
+
+```ts
+// tabs.ts — just data + behavior, no markup or styles
+jqc.scope('tabs', () => {
+  const active = signal(0);
+  return {
+    active,
+    select(index: number) { active.value = index; },
+  };
+});
+```
+
+This replaces the old `defineHeadless()` → `.styled()` pattern which generated HTML and CSS strings in JS. The 3-tier model keeps each concern in its natural file.
 
 ---
 
@@ -770,7 +791,7 @@ const analytics: Middleware = {
 | `<template>` cloning | Web Components, Lit | `clone()`, `render: '#tpl-id'` |
 | Stores | Svelte | `writable()`, `readable()`, `derived()` |
 | Provide / Inject | Vue 3 | `ctx.provide()`, `ctx.inject()` via DOM walk |
-| Headless → Styled | Radix → shadcn/ui | `defineHeadless()` → `.styled()` |
+| Composable behaviors | Vue 3 composables | `ctx.use()` + plain functions |
 | Lazy components | Vue `defineAsyncComponent` | `defineAsync()` |
 | Middleware pipeline | Koa, Redux | `Middleware` with priority |
 | Adoptable stylesheets | Lit | `css`` ` with `CSSStyleSheet` API |
@@ -791,7 +812,7 @@ src/
 ├── directives.ts   ← expression engine, scope proxy, all directives,
 │                      scope registry, enhanced registry, attach/boot
 ├── core.ts         ← ComponentContext (use/props/cssVar), define, defineTemplate,
-│                      defineHeadless, defineAsync, middleware
+│                      defineAsync, composables, middleware
 ├── hydrate.ts      ← hydrate() for server-rendered DOM
 ├── examples.ts     ← All 3 tiers + new features demonstrated
 └── index.ts        ← barrel export

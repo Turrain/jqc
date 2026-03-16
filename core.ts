@@ -920,7 +920,7 @@ export function defineTemplate<S extends object>(
 }
 
 // ─────────────────────────────────────────────
-// Headless Component
+// Headless Component (LEGACY — prefer Tier 2 composables)
 // ─────────────────────────────────────────────
 
 export interface HeadlessOptions<S extends object, Slots extends Record<string, any>> {
@@ -948,6 +948,12 @@ export interface HeadlessDefinition<S extends object, Slots extends Record<strin
   styled(config: StyledConfig<S, Slots>): ComponentDefinition<S>;
 }
 
+/**
+ * @deprecated Prefer Tier 2 composables (`jqc.scope()` + `ctx.use()`) for most
+ * component patterns. `defineHeadless` generates HTML strings in JS — the 3-tier
+ * model keeps HTML in `.html` files instead. Only use this for library code that
+ * must own its own markup generation.
+ */
 export function defineHeadless<S extends object, Slots extends Record<string, any>>(
   options: HeadlessOptions<S, Slots>,
 ): HeadlessDefinition<S, Slots> {
@@ -983,7 +989,7 @@ export function defineHeadless<S extends object, Slots extends Record<string, an
 }
 
 // ─────────────────────────────────────────────
-// Styled (Opinionated) Component
+// Styled (Opinionated) Component (LEGACY)
 // ─────────────────────────────────────────────
 
 export interface StyledConfig<S extends object, Slots extends Record<string, any>> {

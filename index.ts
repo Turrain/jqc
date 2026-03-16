@@ -60,7 +60,7 @@ export {
   // Component factories
   define,
   defineTemplate,
-  defineHeadless,
+  defineHeadless, // @deprecated — prefer Tier 2 composables
   defineAsync,
 
   // Runtime class
@@ -78,12 +78,12 @@ export {
   type ComponentInstance,
   type SignalComponentOptions,
   type TemplateComponentOptions,
-  type HeadlessOptions,
-  type HeadlessDefinition,
-  type StyledConfig,
+  type HeadlessOptions, // @deprecated
+  type HeadlessDefinition, // @deprecated
+  type StyledConfig, // @deprecated
   type Middleware,
   type LifecycleHook,
-  type SlotFn,
+  type SlotFn, // @deprecated
   type ThemeTokens,
   type DeepPartial,
   type PropDef,
