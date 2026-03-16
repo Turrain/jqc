@@ -1,20 +1,12 @@
 /**
  * JQC Reactivity — Signal-based fine-grained reactivity.
  *
- * Inspired by: Solid.js signals, Preact Signals, Vue 3 reactivity core.
+ * Optimized for: minimal allocation, fast propagation, lazy computed.
  *
- * Core idea: instead of "change state → re-render everything",
- * we do "change signal → only the effects that read it re-run."
- * Combined with jQuery selectors, this gives us surgical DOM updates
- * without a virtual DOM.
- *
- * ```ts
- * const count = signal(0);
- * effect(() => {
- *   $('.count').text(count.value);  // re-runs ONLY when count changes
- * });
- * count.value = 5;  // ← triggers the effect above, nothing else
- * ```
+ * Architecture:
+ *   - Signals use arrays (not Sets) for subscribers — faster for small lists
+ *   - Effects use epoch-based dep tracking — skip clear+re-add when deps unchanged
+ *   - Computed is purely lazy (no internal effect) — version-based staleness
  */
 
 // ─────────────────────────────────────────────
@@ -23,17 +15,17 @@
 
 let _activeEffect: ReactiveEffect | null = null;
 let _batchDepth = 0;
-const _pendingEffects = new Set<ReactiveEffect>();
-// Reusable buffer for _notify snapshots (avoids allocation per signal write)
-const _snapshotBuf: ReactiveEffect[] = new Array(32);
+let _pendingHead: ReactiveEffect | null = null; // linked list for batch queue
 
 // ─────────────────────────────────────────────
 // Signal<T> — reactive primitive
 // ─────────────────────────────────────────────
 
 export class Signal<T> {
-  private _value: T;
-  private _subscribers = new Set<ReactiveEffect>();
+  _value: T;
+  _subs: ReactiveEffect[] = [];
+  _subsTail = 0; // actual length (avoids .length realloc)
+  _version = 0;
   private _equals: (a: T, b: T) => boolean;
 
   constructor(value: T, equals?: (a: T, b: T) => boolean) {
@@ -41,98 +33,123 @@ export class Signal<T> {
     this._equals = equals ?? Object.is;
   }
 
-  /** Read value. If inside an effect, auto-subscribes. */
   get value(): T {
-    if (_activeEffect) {
-      this._subscribers.add(_activeEffect);
-      _activeEffect.dependencies.add(this);
-    }
+    if (_activeEffect) _trackDep(this, _activeEffect);
     return this._value;
   }
 
-  /** Write value. Notifies subscribers if changed. */
   set value(next: T) {
     if (this._equals(this._value, next)) return;
     this._value = next;
-    this._notify();
+    this._version++;
+    _notify(this);
   }
 
-  /** Functional update — like React's setState(prev => ...) */
   update(fn: (prev: T) => T): void {
     this.value = fn(this._value);
   }
 
-  /** Read without subscribing (useful for one-off reads in event handlers) */
   peek(): T {
     return this._value;
   }
 
-  /** Number of active subscribers (useful for debugging) */
   get subscriberCount(): number {
-    return this._subscribers.size;
+    return this._subsTail;
   }
 
   /** @internal */
   _removeSubscriber(effect: ReactiveEffect): void {
-    this._subscribers.delete(effect);
-  }
-
-  private _notify(): void {
-    if (this._subscribers.size === 0) return;
-    if (_batchDepth > 0) {
-      // Batching — just queue, no snapshot needed
-      for (const sub of this._subscribers) _pendingEffects.add(sub);
-      return;
+    const idx = this._subs.indexOf(effect);
+    if (idx >= 0) {
+      // Swap with last and shrink
+      this._subsTail--;
+      if (idx < this._subsTail) {
+        this._subs[idx] = this._subs[this._subsTail];
+      }
+      this._subs[this._subsTail] = null!;
     }
-    // Snapshot into reusable array to avoid allocation when possible
-    // (Set iteration + re-add during run() causes infinite loops without snapshot)
-    const subs = _snapshotBuf.length >= this._subscribers.size ? _snapshotBuf : new Array(this._subscribers.size);
-    let i = 0;
-    for (const sub of this._subscribers) subs[i++] = sub;
-    for (let j = 0; j < i; j++) subs[j].run();
   }
 }
 
+// Fast subscriber tracking
+function _trackDep(sig: Signal<any>, eff: ReactiveEffect): void {
+  const deps = eff._deps;
+  const epochs = eff._depEpochs;
+  const epoch = eff._epoch;
+
+  // Search existing deps — if found, just update epoch stamp
+  for (let i = eff._depsTail - 1; i >= 0; i--) {
+    if (deps[i] === sig) {
+      epochs[i] = epoch; // mark as seen this epoch
+      return;
+    }
+  }
+
+  // New dep — add to effect's dep list
+  if (eff._depsTail >= deps.length) {
+    deps.push(sig);
+    epochs.push(epoch);
+  } else {
+    deps[eff._depsTail] = sig;
+    epochs[eff._depsTail] = epoch;
+  }
+  eff._depsTail++;
+
+  // Add effect to signal's subscriber list (only for genuinely new deps)
+  if (sig._subsTail >= sig._subs.length) {
+    sig._subs.push(eff);
+  } else {
+    sig._subs[sig._subsTail] = eff;
+  }
+  sig._subsTail++;
+}
+
+// Notification
+function _notify(sig: Signal<any>): void {
+  const len = sig._subsTail;
+  if (len === 0) return;
+
+  if (_batchDepth > 0) {
+    for (let i = 0; i < len; i++) {
+      const eff = sig._subs[i];
+      if (!eff._queued) {
+        eff._queued = true;
+        eff._nextQueued = _pendingHead;
+        _pendingHead = eff;
+      }
+    }
+    return;
+  }
+
+  // Snapshot into stack-local — safe against re-entrant modification
+  // Copy only the slice we need
+  const snapshot = sig._subs.slice(0, len);
+  for (let i = 0; i < len; i++) snapshot[i].run();
+}
+
 // ─────────────────────────────────────────────
-// Computed<T> — derived reactive value (memoized)
+// Computed<T> — lazy derived value (no internal effect)
 // ─────────────────────────────────────────────
 
 export class Computed<T> extends Signal<T> {
   private _fn: () => T;
   private _dirty = true;
-  private _effect: ReactiveEffect;
+  // The computed acts as its own "effect" for dep tracking
+  private _trackEffect: ReactiveEffect;
 
   constructor(fn: () => T, equals?: (a: T, b: T) => boolean) {
     super(undefined as T, equals);
     this._fn = fn;
-
-    // Internal effect that marks us dirty when deps change
-    this._effect = new ReactiveEffect(() => {
-      this._dirty = true;
-      // Propagate to OUR subscribers
-      (this as any)._notify();
-    });
+    // Lightweight effect just for tracking deps — never runs on its own
+    this._trackEffect = new ReactiveEffect(() => {});
+    this._trackEffect._isComputedTracker = true;
+    this._trackEffect._computed = this;
   }
 
   override get value(): T {
-    // Auto-track if inside another effect
-    if (_activeEffect) {
-      (this as any)._subscribers.add(_activeEffect);
-      _activeEffect.dependencies.add(this as any);
-    }
-
-    if (this._dirty) {
-      const prev = _activeEffect;
-      _activeEffect = this._effect;
-      this._effect.cleanup();
-      try {
-        (this as any)._value = this._fn();
-      } finally {
-        _activeEffect = prev;
-      }
-      this._dirty = false;
-    }
-    return (this as any)._value;
+    if (_activeEffect) _trackDep(this, _activeEffect);
+    if (this._dirty) this._recompute();
+    return this._value;
   }
 
   override set value(_: T) {
@@ -140,16 +157,32 @@ export class Computed<T> extends Signal<T> {
   }
 
   override peek(): T {
-    if (this._dirty) {
-      // Re-compute without tracking
-      (this as any)._value = this._fn();
-      this._dirty = false;
+    if (this._dirty) this._recompute();
+    return this._value;
+  }
+
+  _markDirty(): void {
+    if (this._dirty) return;
+    this._dirty = true;
+    this._version++;
+    _notify(this);
+  }
+
+  private _recompute(): void {
+    const prev = _activeEffect;
+    _activeEffect = this._trackEffect;
+    this._trackEffect._beginRun();
+    try {
+      this._value = this._fn();
+    } finally {
+      this._trackEffect._endRun();
+      _activeEffect = prev;
     }
-    return (this as any)._value;
+    this._dirty = false;
   }
 
   dispose(): void {
-    this._effect.dispose();
+    this._trackEffect.dispose();
   }
 }
 
@@ -162,7 +195,31 @@ export class ReactiveEffect {
   private _cleanupFn: (() => void) | null = null;
   private _active = true;
   private _running = false;
-  dependencies = new Set<Signal<any>>();
+
+  // Dep tracking — epoch-based
+  _deps: Signal<any>[] = [];
+  _depEpochs: number[] = [];
+  _depsTail = 0;
+  _epoch = 0;
+
+  // Batch queue (intrusive linked list)
+  _queued = false;
+  _nextQueued: ReactiveEffect | null = null;
+
+  // Computed support
+  _isComputedTracker = false;
+  _computed: Computed<any> | null = null;
+
+  // Compat: expose as Set-like for external code
+  get dependencies(): { add: Function; clear: Function; size: number;[Symbol.iterator]: Function } {
+    const self = this;
+    return {
+      get size() { return self._depsTail; },
+      add(sig: Signal<any>) { _trackDep(sig, self); },
+      clear() { self._clearDeps(); },
+      *[Symbol.iterator]() { for (let i = 0; i < self._depsTail; i++) yield self._deps[i]; },
+    };
+  }
 
   constructor(fn: () => void | (() => void)) {
     this._fn = fn;
@@ -170,25 +227,68 @@ export class ReactiveEffect {
 
   run(): void {
     if (!this._active || this._running) return;
+
+    // Computed tracker effects → mark computed dirty instead
+    if (this._isComputedTracker && this._computed) {
+      this._computed._markDirty();
+      return;
+    }
+
     this._running = true;
     this.cleanup();
 
     const prev = _activeEffect;
     _activeEffect = this;
-    // Clear old deps so we re-track fresh
-    for (const dep of this.dependencies) dep._removeSubscriber(this);
-    this.dependencies.clear();
+    this._beginRun();
 
     try {
       const result = this._fn();
-      // If the effect returns a function, treat it as cleanup (React useEffect style)
       if (typeof result === 'function') {
         this._cleanupFn = result;
       }
     } finally {
+      this._endRun();
       _activeEffect = prev;
       this._running = false;
     }
+  }
+
+  /** @internal — start a new tracking epoch */
+  _beginRun(): void {
+    this._epoch++;
+    // Don't reset _depsTail — _trackDep searches existing deps by epoch
+    // _endRun will compact and remove stale deps
+  }
+
+  /** @internal — end tracking, remove stale deps */
+  _endRun(): void {
+    // Remove deps that weren't seen this epoch
+    const deps = this._deps;
+    const epochs = this._depEpochs;
+    const epoch = this._epoch;
+    let writeIdx = 0;
+
+    for (let i = 0; i < this._depsTail; i++) {
+      if (epochs[i] === epoch) {
+        // Keep this dep
+        if (writeIdx !== i) {
+          deps[writeIdx] = deps[i];
+          epochs[writeIdx] = epochs[i];
+        }
+        writeIdx++;
+      } else {
+        // Stale dep — unsubscribe
+        deps[i]._removeSubscriber(this);
+      }
+    }
+    this._depsTail = writeIdx;
+  }
+
+  _clearDeps(): void {
+    for (let i = 0; i < this._depsTail; i++) {
+      this._deps[i]._removeSubscriber(this);
+    }
+    this._depsTail = 0;
   }
 
   cleanup(): void {
@@ -199,8 +299,8 @@ export class ReactiveEffect {
   dispose(): void {
     this._active = false;
     this.cleanup();
-    for (const dep of this.dependencies) dep._removeSubscriber(this);
-    this.dependencies.clear();
+    this._clearDeps();
+    this._queued = false;
   }
 }
 
@@ -208,45 +308,20 @@ export class ReactiveEffect {
 // Public API — factory functions
 // ─────────────────────────────────────────────
 
-/** Create a reactive signal */
 export function signal<T>(value: T, equals?: (a: T, b: T) => boolean): Signal<T> {
   return new Signal(value, equals);
 }
 
-/** Create a computed (derived) signal */
 export function computed<T>(fn: () => T, equals?: (a: T, b: T) => boolean): Computed<T> {
   return new Computed(fn, equals);
 }
 
-/**
- * Create a reactive effect.
- * The function runs immediately, then re-runs whenever any signal it read changes.
- * Optionally return a cleanup function (runs before each re-execution and on dispose).
- *
- * ```ts
- * const stop = effect(() => {
- *   console.log(count.value);
- *   return () => console.log('cleaning up');
- * });
- * stop(); // dispose
- * ```
- */
 export function effect(fn: () => void | (() => void)): () => void {
   const e = new ReactiveEffect(fn);
   e.run();
   return () => e.dispose();
 }
 
-/**
- * Batch multiple signal updates — effects run once after the batch completes.
- *
- * ```ts
- * batch(() => {
- *   firstName.value = 'John';
- *   lastName.value = 'Doe';
- * }); // effects depending on either run ONCE here, not twice
- * ```
- */
 export function batch(fn: () => void): void {
   _batchDepth++;
   try {
@@ -254,24 +329,19 @@ export function batch(fn: () => void): void {
   } finally {
     _batchDepth--;
     if (_batchDepth === 0) {
-      const pending = [..._pendingEffects];
-      _pendingEffects.clear();
-      for (const e of pending) e.run();
+      let eff = _pendingHead;
+      _pendingHead = null;
+      while (eff) {
+        const next = eff._nextQueued;
+        eff._queued = false;
+        eff._nextQueued = null;
+        eff.run();
+        eff = next;
+      }
     }
   }
 }
 
-/**
- * Run a function without tracking signal reads.
- * Useful inside effects when you need to read a signal without subscribing.
- *
- * ```ts
- * effect(() => {
- *   const a = count.value;        // tracked
- *   const b = untracked(() => other.value);  // NOT tracked
- * });
- * ```
- */
 export function untracked<T>(fn: () => T): T {
   const prev = _activeEffect;
   _activeEffect = null;
@@ -283,64 +353,29 @@ export function untracked<T>(fn: () => T): T {
 }
 
 // ─────────────────────────────────────────────
-// nextTick() — Wait for DOM updates
+// nextTick()
 // ─────────────────────────────────────────────
 
 let _tickPromise: Promise<void> | null = null;
 
-/**
- * Returns a promise that resolves after all pending effects have flushed
- * and the microtask queue has drained.
- *
- * ```ts
- * count.value = 5;
- * await nextTick();
- * // DOM is now updated
- * ```
- */
 export function nextTick(): Promise<void> {
   if (!_tickPromise) {
     _tickPromise = new Promise<void>(resolve => {
-      queueMicrotask(() => {
-        resolve();
-        _tickPromise = null;
-      });
+      queueMicrotask(() => { resolve(); _tickPromise = null; });
     });
   }
   return _tickPromise;
 }
 
 // ─────────────────────────────────────────────
-// watch() — Vue-style explicit watcher
+// watch()
 // ─────────────────────────────────────────────
 
 export interface WatchOptions {
-  /** Fire callback immediately on creation (default: false) */
   immediate?: boolean;
-  /** Auto-stop after first trigger (default: false) */
   once?: boolean;
 }
 
-/**
- * Watch one or more reactive sources and run a callback when they change.
- * Unlike `effect()`, provides old and new values and is lazy by default.
- *
- * ```ts
- * // Watch a single signal
- * const stop = watch(count, (newVal, oldVal) => {
- *   console.log(`Changed from ${oldVal} to ${newVal}`);
- * });
- *
- * // Watch a getter
- * watch(() => user.value.name, (name, prevName) => { ... });
- *
- * // Watch multiple sources
- * watch([firstName, lastName], ([f, l], [prevF, prevL]) => { ... });
- *
- * // Options
- * watch(count, callback, { immediate: true, once: true });
- * ```
- */
 export function watch<T>(
   source: Signal<T> | (() => T),
   callback: (newVal: T, oldVal: T | undefined) => void,
@@ -363,7 +398,7 @@ export function watch(
     s instanceof Signal ? s.value : (s as () => any)()
   );
 
-  let oldValues: any[] = getValues().map(v => v); // initial snapshot
+  let oldValues: any[] = getValues().map(v => v);
   let initialized = false;
   let disposed = false;
 
@@ -373,39 +408,24 @@ export function watch(
     if (!initialized) {
       initialized = true;
       if (options?.immediate) {
-        const newArg = isMulti ? newValues : newValues[0];
-        const oldArg = isMulti ? oldValues : oldValues[0];
-        callback(newArg, oldArg);
-        if (options?.once) {
-          queueMicrotask(() => stop());
-        }
+        callback(isMulti ? newValues : newValues[0], isMulti ? oldValues : oldValues[0]);
+        if (options?.once) queueMicrotask(() => stop());
       }
       oldValues = newValues.map(v => v);
       return;
     }
 
-    // Check if any value actually changed
     const changed = newValues.some((v, i) => !Object.is(v, oldValues[i]));
     if (!changed) return;
 
     const prevValues = oldValues;
     oldValues = newValues.map(v => v);
-
-    const newArg = isMulti ? newValues : newValues[0];
-    const oldArg = isMulti ? prevValues : prevValues[0];
-    callback(newArg, oldArg);
-
-    if (options?.once) {
-      queueMicrotask(() => stop());
-    }
+    callback(isMulti ? newValues : newValues[0], isMulti ? prevValues : prevValues[0]);
+    if (options?.once) queueMicrotask(() => stop());
   });
 
   function stop() {
-    if (!disposed) {
-      disposed = true;
-      dispose();
-    }
+    if (!disposed) { disposed = true; dispose(); }
   }
-
   return stop;
 }
