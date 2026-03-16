@@ -198,6 +198,16 @@ function createScopeProxy(scope: Scope, extras?: Record<string, any>): any {
   return _buildProxy(scope, extras);
 }
 
+// Globals that expressions are allowed to access (safe, side-effect-free)
+const _allowedGlobals = new Set([
+  'undefined', 'null', 'true', 'false', 'NaN', 'Infinity',
+  'isNaN', 'isFinite', 'parseInt', 'parseFloat',
+  'Number', 'String', 'Boolean', 'Array', 'Object', 'JSON',
+  'Math', 'Date', 'RegExp', 'Map', 'Set',
+  'console',
+  'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent',
+]);
+
 function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
   return new Proxy(scope, {
     get(target, prop: string) {
@@ -205,9 +215,16 @@ function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
       if (typeof prop === 'symbol') return (target as any)[prop];
       // Magic properties
       if (extras && prop in extras) return extras[prop];
-      const val = target[prop];
-      if (val instanceof Signal || val instanceof Computed) return val.value;
-      return val;
+      // Scope properties — unwrap signals
+      if (prop in target) {
+        const val = target[prop];
+        if (val instanceof Signal || val instanceof Computed) return val.value;
+        return val;
+      }
+      // Allowed globals (Math, JSON, console, etc.)
+      if (_allowedGlobals.has(prop)) return (globalThis as any)[prop];
+      // Block everything else (window, document, fetch, XMLHttpRequest, etc.)
+      return undefined;
     },
     set(target, prop: string, value) {
       const existing = target[prop];
@@ -218,10 +235,11 @@ function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
       target[prop] = value;
       return true;
     },
-    has(target, prop) {
-      // Required for `with()` statement to work — tells JS the prop exists in scope
-      if (extras && prop in extras) return true;
-      return prop in target;
+    has(_target, prop) {
+      // Trap ALL property lookups inside with() — forces them through get()
+      // This prevents expressions from accessing global scope directly
+      if (typeof prop === 'symbol') return false;
+      return true;
     },
   });
 }
