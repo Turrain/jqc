@@ -79,9 +79,9 @@ export interface Middleware<S extends object = any> {
 // Context Registry (provide/inject)
 // ─────────────────────────────────────────────
 
-const _contextMap = new WeakMap<HTMLElement, Map<symbol | string, any>>();
+export const _contextMap = new WeakMap<HTMLElement, Map<symbol | string, any>>();
 
-function _findContext(el: HTMLElement, key: symbol | string): any {
+export function _findContext(el: HTMLElement, key: symbol | string): any {
   let current: HTMLElement | null = el;
   while (current) {
     const ctx = _contextMap.get(current);

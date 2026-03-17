@@ -23,11 +23,11 @@ export type TypedScope<T extends Record<string, ScopeProp>> = T & {
   $refs?: Record<string, JQuery>;
 };
 
-/** Scope factory with typed initial data */
+/** Scope factory with typed initial data and optional ScopeContext */
 export type ScopeFactory<
   TScope extends Record<string, any> = Record<string, any>,
   TInitial extends Record<string, any> = Record<string, any>,
-> = ($el: JQuery, $refs: Record<string, JQuery>, initial?: TInitial) => TScope;
+> = ($el: JQuery, $refs: Record<string, JQuery>, initial?: TInitial, ctx?: any) => TScope;
 
 // ── Signal utility types ──
 

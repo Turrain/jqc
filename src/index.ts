@@ -52,6 +52,7 @@ export {
   registerDirective,
   registry,
   jqc,
+  ScopeContext,
   type Scope,
   type AttachInstance,
 } from './directives';

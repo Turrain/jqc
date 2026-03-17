@@ -46,7 +46,7 @@
  */
 
 import { Signal, Computed, signal, effect, type ReactiveEffect } from './reactivity';
-import { type ComponentContext } from './core';
+import { type ComponentContext, _contextMap, _findContext } from './core';
 
 // ─────────────────────────────────────────────
 // Types
@@ -72,6 +72,110 @@ interface DirectiveBinding {
   arg: string | null;
   /** Attribute value — the scope key, e.g. "isActive" */
   expression: string;
+}
+
+// ─────────────────────────────────────────────
+// ScopeContext — lifecycle, provide/inject, $dispatch for Tier 2
+// ─────────────────────────────────────────────
+
+/** Maps scope elements to their instance data for $parent lookup and auto-cleanup */
+export const _scopeInstances = new WeakMap<HTMLElement, { instance: AttachInstance; ctx: ScopeContext | null }>();
+
+/**
+ * Context object passed as 4th arg to Tier 2 scope factories.
+ * Provides lifecycle hooks, provide/inject, $dispatch, and $parent access.
+ */
+export class ScopeContext {
+  private _el: HTMLElement;
+  private _mountCallbacks: Array<() => void | (() => void)> = [];
+  private _destroyCallbacks: Array<() => void> = [];
+  private _mountCleanups: Array<() => void> = [];
+
+  constructor(el: HTMLElement) {
+    this._el = el;
+  }
+
+  /**
+   * Register a callback to run after the scope is mounted (directives processed).
+   * Return a cleanup function to run on destroy.
+   */
+  onMount(fn: () => void | (() => void)): void {
+    this._mountCallbacks.push(fn);
+  }
+
+  /** Register a callback to run when the scope is destroyed. */
+  onDestroy(fn: () => void): void {
+    this._destroyCallbacks.push(fn);
+  }
+
+  /**
+   * Provide a value to descendant scopes via DOM tree walk.
+   * Reuses the same context map as Tier 3 components.
+   */
+  provide<T>(key: symbol | string, value: T): void {
+    if (!_contextMap.has(this._el)) _contextMap.set(this._el, new Map());
+    _contextMap.get(this._el)!.set(key, value);
+  }
+
+  /**
+   * Inject a value from an ancestor scope or component.
+   * Walks up the DOM tree looking for a provider.
+   */
+  inject<T>(key: symbol | string, fallback?: T): T {
+    // Start from parent to avoid finding own provides
+    const found = _findContext(this._el.parentElement ?? this._el, key);
+    return found !== undefined ? found : (fallback as T);
+  }
+
+  /**
+   * Dispatch a DOM CustomEvent that bubbles up to parent scopes.
+   * Parent scopes catch it with `data-on:eventName="handler"`.
+   */
+  $dispatch(name: string, detail?: any): void {
+    this._el.dispatchEvent(new CustomEvent(name, { bubbles: true, detail }));
+  }
+
+  /**
+   * Access the nearest ancestor scope instance, or null.
+   * Live getter — walks the DOM on each access.
+   */
+  get $parent(): Scope | null {
+    let current = this._el.parentElement;
+    while (current) {
+      const entry = _scopeInstances.get(current);
+      if (entry) return entry.instance.scope;
+      current = current.parentElement;
+    }
+    return null;
+  }
+
+  /** @internal — fire all onMount callbacks */
+  _fireMounted(): void {
+    for (const fn of this._mountCallbacks) {
+      try {
+        const cleanup = fn();
+        if (typeof cleanup === 'function') {
+          this._mountCleanups.push(cleanup);
+        }
+      } catch (e) {
+        console.error('[JQC] ScopeContext.onMount error:', e);
+      }
+    }
+  }
+
+  /** @internal — fire all onDestroy callbacks + mount cleanups */
+  _fireDestroy(): void {
+    for (const cleanup of this._mountCleanups) {
+      try { cleanup(); } catch (e) { console.error('[JQC] ScopeContext mount cleanup error:', e); }
+    }
+    this._mountCleanups = [];
+    for (const fn of this._destroyCallbacks) {
+      try { fn(); } catch (e) { console.error('[JQC] ScopeContext.onDestroy error:', e); }
+    }
+    this._destroyCallbacks = [];
+    // Clean up context map
+    _contextMap.delete(this._el);
+  }
 }
 
 // ─────────────────────────────────────────────
@@ -1346,7 +1450,7 @@ function coerce(val: string): any {
 // Scope Registry (Alpine.data-style)
 // ─────────────────────────────────────────────
 
-type ScopeFactory = ($el: JQuery, $refs: Record<string, JQuery>, initial?: Record<string, any>) => Scope;
+type ScopeFactory = ($el: JQuery, $refs: Record<string, JQuery>, initial?: Record<string, any>, ctx?: ScopeContext) => Scope;
 const _scopeRegistry = new Map<string, ScopeFactory>();
 const _templateRegistry = new Map<string, string>(); // scope name → default HTML
 const _slotRegistry = new Map<string, Map<string, string>>(); // scope name → { slotName → HTML }
@@ -1463,11 +1567,13 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   // ── Factory ──
 
   let scope: Scope;
+  let scopeCtx: ScopeContext | null = null;
 
   const factory = _scopeRegistry.get(scopeExpr);
   if (factory) {
-    // Tier 2: Named scope — call the factory with parsed data-* attrs
-    scope = factory($el, $refs, initialData);
+    // Tier 2: Named scope — create ScopeContext and pass as 4th arg
+    scopeCtx = new ScopeContext(el);
+    scope = factory($el, $refs, initialData, scopeCtx);
   } else {
     // Tier 1: Inline scope — evaluate as object expression
     // SECURITY: validate via AST before compiling (same sandbox as directives)
@@ -1508,6 +1614,11 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   }
 
   scope.$refs = $refs;
+
+  // Add $dispatch to scope for both Tier 1 and Tier 2 (available in HTML expressions)
+  scope.$dispatch = (name: string, detail?: any) => {
+    el.dispatchEvent(new CustomEvent(name, { bubbles: true, detail }));
+  };
 
   // Process all directives within this scope
   const cleanups: (() => void)[] = [];
@@ -1557,14 +1668,25 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   el.setAttribute('data-jqc-attached', 'true');
   el.removeAttribute('data-cloak');
 
-  return {
+  // Fire mounted lifecycle after directives are processed
+  if (scopeCtx) scopeCtx._fireMounted();
+
+  const instance: AttachInstance = {
     scope,
     $refs,
     destroy() {
+      // Fire destroy lifecycle
+      if (scopeCtx) scopeCtx._fireDestroy();
       for (const fn of cleanups) fn();
       el.removeAttribute('data-jqc-attached');
+      _scopeInstances.delete(el);
     },
   };
+
+  // Store for $parent lookup and auto-cleanup
+  _scopeInstances.set(el, { instance, ctx: scopeCtx });
+
+  return instance;
 }
 
 // ─────────────────────────────────────────────
@@ -1623,11 +1745,12 @@ class Registry {
     return instances;
   }
 
-  /** Watch for dynamically added elements */
+  /** Watch for dynamically added/removed elements */
   observe(root: HTMLElement | Document = document): void {
     if (this._observer) return;
     this._observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
+        // ── Handle added nodes ──
         for (const node of Array.from(mutation.addedNodes)) {
           if (node instanceof HTMLElement) {
             if (node.hasAttribute('data-scope') && !node.hasAttribute('data-jqc-attached')) {
@@ -1649,6 +1772,27 @@ class Registry {
                 if (instance) this._instances.push(instance);
               }
             });
+          }
+        }
+
+        // ── Handle removed nodes — auto-cleanup ──
+        for (const node of Array.from(mutation.removedNodes)) {
+          if (node instanceof HTMLElement) {
+            // Collect all attached scope elements in the removed subtree
+            const attached: HTMLElement[] = [];
+            if (node.hasAttribute('data-jqc-attached')) attached.push(node);
+            node.querySelectorAll?.('[data-jqc-attached]').forEach(el => attached.push(el as HTMLElement));
+
+            // Destroy deepest-first (reverse document order)
+            attached.reverse();
+            for (const el of attached) {
+              const entry = _scopeInstances.get(el);
+              if (entry) {
+                entry.instance.destroy();
+              }
+              // Also remove from our tracked instances list
+              this._instances = this._instances.filter(inst => inst !== entry?.instance);
+            }
           }
         }
       }
