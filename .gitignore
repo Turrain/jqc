@@ -2,3 +2,5 @@ node_modules/
 dist/
 dist-examples/
 test-results/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
