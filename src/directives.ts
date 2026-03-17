@@ -1402,8 +1402,11 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
     }
   });
 
-  // Parse initial data from data-* attributes (Stimulus-style)
-  const initialData = parseDataAttrs(el);
+  // Parse initial data: JS-injected (jqc.init) > data-* attributes
+  const jsData = _initData.get(el);
+  const attrData = parseDataAttrs(el);
+  const initialData = jsData ? { ...attrData, ...jsData } : attrData;
+  if (jsData) _initData.delete(el); // consumed
 
   // ── Slots + Auto-render (BEFORE factory — effects need DOM to exist) ──
 
@@ -1695,9 +1698,28 @@ class Registry {
 export const registry = new Registry();
 
 /** Public API for scope registration */
+const _initData = new WeakMap<HTMLElement, Record<string, any>>();
+
 export const jqc = {
   scope: registerScope,
   template: registerTemplate,
+
+  /**
+   * Pass initial data to a scope element via JS (no HTML attributes needed).
+   * Call before boot(). Data is passed to the scope factory as the 3rd argument.
+   *
+   * ```ts
+   * jqc.init('#my-table', { columns: [...], data: [...] });
+   * boot();
+   * ```
+   */
+  init(selectorOrEl: string | HTMLElement, data: Record<string, any>): void {
+    const el = typeof selectorOrEl === 'string'
+      ? document.querySelector(selectorOrEl) as HTMLElement
+      : selectorOrEl;
+    if (el) _initData.set(el, data);
+  },
+
   bootScopes(root: JQuery | HTMLElement | Document = document): AttachInstance[] {
     const instances: AttachInstance[] = [];
     $(root).find('[data-scope]:not([data-jqc-attached])').each((_, el) => {

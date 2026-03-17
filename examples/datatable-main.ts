@@ -3,7 +3,7 @@ import $ from 'jquery';
 (window as any).jQuery = $;
 
 import '../components/datatable';
-import { boot } from '../src/index';
+import { boot, jqc } from '../src/index';
 
 // Generate sample data
 const names = ['Alice', 'Bob', 'Charlie', 'Diana', 'Eve', 'Frank', 'Grace', 'Hank'];
@@ -23,21 +23,20 @@ function generateData(count: number) {
   return data;
 }
 
-const columns = JSON.stringify([
+const columns = [
   { key: 'id', label: 'ID', sortable: true },
   { key: 'name', label: 'Name', sortable: true, editable: true },
   { key: 'email', label: 'Email', sortable: true },
   { key: 'department', label: 'Dept', sortable: true },
   { key: 'salary', label: 'Salary', sortable: true },
-]);
+];
 
-const data = JSON.stringify(generateData(100));
+const data = generateData(100);
 
-// Set columns and data as data-* attributes (auto-parsed by JQC)
+// Pass data via JS — no huge JSON in HTML attributes
 $(() => {
   document.querySelectorAll('[data-scope="datatable"]').forEach(el => {
-    el.setAttribute('data-columns', columns);
-    el.setAttribute('data-data', data);
+    jqc.init(el as HTMLElement, { columns, data });
   });
   boot();
 });
