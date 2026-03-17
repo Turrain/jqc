@@ -41,6 +41,7 @@ export default defineConfig({
             { text: '3-Tier Model', link: '/guide/component-tiers' },
             { text: 'Scopes', link: '/guide/scopes' },
             { text: 'Slots & Templates', link: '/guide/slots' },
+            { text: 'Communication', link: '/guide/communication' },
             { text: 'Composables', link: '/guide/composables' },
           ],
         },
