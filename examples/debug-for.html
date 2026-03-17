@@ -1,34 +1,51 @@
 <!DOCTYPE html>
 <html>
-<head><title>Debug data-for on elements</title>
+<head><title>Debug</title>
 <style>[data-cloak]{display:none!important}</style>
 </head>
 <body>
-<h2>Test: data-for on th/tr/td</h2>
 
-<div data-scope="{ cols: [{key:'a',label:'Alpha'},{key:'b',label:'Beta'}], rows: [{id:1,a:'x',b:'y'},{id:2,a:'m',b:'n'}] }" data-cloak>
+<h2>Test 1: basic data-val</h2>
+<div id="t1">
+  <input type="text" data-val="name" placeholder="type here" />
+  <span data-text="name">?</span>
+</div>
+
+<h2>Test 2: data-for on th</h2>
+<div data-scope="{ cols: [{key:'a',label:'Alpha'},{key:'b',label:'Beta'}] }" data-cloak>
   <table border="1">
     <thead>
       <tr>
         <th data-for="col in cols" data-key="col.key" data-text="col.label"></th>
       </tr>
     </thead>
+  </table>
+</div>
+
+<h2>Test 3: data-for on tr + nested td</h2>
+<div data-scope="{ items: [{id:1,x:'hello',y:'world'},{id:2,x:'foo',y:'bar'}] }" data-cloak>
+  <table border="1">
     <tbody>
-      <tr data-for="row in rows" data-key="row.id">
-        <td data-for="col in cols" data-key="col.key" data-text="row[col.key]"></td>
+      <tr data-for="row in items" data-key="row.id">
+        <td data-text="row.x"></td>
+        <td data-text="row.y"></td>
       </tr>
     </tbody>
   </table>
-
-  <h3>Search test</h3>
-  <input type="text" data-val="search" placeholder="type here" />
-  <span data-text="search"></span>
 </div>
 
 <script type="module">
 import $ from 'jquery';
 window.$ = $; window.jQuery = $;
-import { boot, signal } from '../src/index';
+import { attach, boot, signal } from '../src/index';
+
+// Test 1: manual attach with data-val
+attach('#t1', () => {
+  const name = signal('');
+  return { name };
+});
+
+// Test 2 & 3: auto-boot inline scopes
 $(() => boot());
 </script>
 </body>

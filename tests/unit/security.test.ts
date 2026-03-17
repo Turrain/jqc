@@ -40,9 +40,15 @@ describe('Layer 1: AST validation', () => {
     expect($('#t span').text()).toBe('');
   });
 
-  it('blocks computed property access (variable key)', () => {
+  it('allows computed property access with simple identifier key', () => {
     setup('<div id="t"><span data-text="obj[key]"></span></div>');
     attach('#t', () => ({ obj: signal({ a: 1 }), key: signal('a') }));
+    expect($('#t span').text()).toBe('1');
+  });
+
+  it('blocks computed property access (string concat)', () => {
+    setup(`<div id="t"><span data-text="obj['con' + 'structor']"></span></div>`);
+    attach('#t', () => ({ obj: signal({ a: 1 }) }));
     expect($('#t span').text()).toBe('');
   });
 

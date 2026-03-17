@@ -22,10 +22,9 @@
  *   </div>
  */
 
-import { signal, computed, batch } from '../src/reactivity';
+import { signal, computed, effect, batch } from '../src/reactivity';
 import { html } from '../src/template';
 import { jqc } from '../src/directives';
-import { fixedEffect } from '../src/hooks';
 
 // ─────────────────────────────────────────────
 // Types
@@ -175,7 +174,7 @@ jqc.scope('datatable', (_$el, _$refs, initial) => {
 
   // Reset page when search changes
   let _prevSearch = '';
-  fixedEffect([search], () => {
+  effect(() => {
     const q = search.value;
     if (q !== _prevSearch) {
       _prevSearch = q;
@@ -243,43 +242,175 @@ jqc.scope('datatable', (_$el, _$refs, initial) => {
   });
 
   // Set grid template as CSS variable
-  fixedEffect([gridCols], () => {
+  effect(() => {
     _$el[0]?.style.setProperty('--dt-grid', gridCols.value);
   });
 
-  // ── Delegated events ──
+  // ── Table rendering (imperative — HTML forbids <template> in <tr>) ──
 
   const _parseId = (s: string) => isNaN(Number(s)) ? s : Number(s);
 
-  _$el.on('click', 'th.sortable, [data-col].sortable', function () {
+  // Effect 1: Header — only re-renders on column/sort changes
+  effect(() => {
+    const $thead = _$el.find('[data-ref="thead"]');
+    if (!$thead.length) return;
+    const vc = visibleColumns.value;
+    const sk = sortKey.value;
+    const sd = sortDir.value;
+    const ths = vc.map(c => {
+      const sorted = sk === c.key;
+      const cls = [c.sortable !== false ? 'sortable' : '', sorted ? 'sorted' : ''].filter(Boolean).join(' ');
+      const arrow = sorted ? `<span class="dt-si${sd === 'desc' ? ' desc' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m18 15-6-6-6 6"/></svg></span>` : '';
+      return `<th class="${cls}" data-col="${c.key}"><span>${c.label}</span>${arrow}<div class="dt-rh" data-resize="${c.key}"></div></th>`;
+    }).join('');
+    $thead.html(`<th class="dt-cc"><input type="checkbox" data-check-all /></th>${ths}`);
+  });
+
+  // Effect 2: Body — only re-renders on data/page/filter/sort changes (NOT selection/dirty)
+  effect(() => {
+    const $tbody = _$el.find('[data-ref="tbody"]');
+    if (!$tbody.length) return;
+    const vc = visibleColumns.value;
+    const r = rows.value;
+
+    if (r.length === 0) {
+      $tbody.html('<tr><td class="dt-empty" style="grid-column:1/-1">No data</td></tr>');
+      return;
+    }
+
+    const rowsHtml = r.map(row => {
+      const tds = vc.map(c => {
+        const v = getValue(row, c.key);
+        const cls = c.editable ? 'editable' : '';
+        return `<td class="${cls}" data-row="${row.id}" data-col="${c.key}">${v ?? ''}</td>`;
+      }).join('');
+      return `<tr data-rid="${row.id}"><td class="dt-cc"><input type="checkbox" data-check-row="${row.id}" /></td>${tds}</tr>`;
+    }).join('');
+    $tbody.html(rowsHtml);
+
+    // Apply current visual state after render
+    _applySelectionClasses();
+    _applyDirtyClasses();
+  });
+
+  // Effect 3: Selection visual state — toggles CSS classes without re-rendering
+  function _applySelectionClasses() {
+    const sel = selectedIds.peek();
+    _$el.find('tbody tr[data-rid]').each(function () {
+      const id = _parseId($(this).attr('data-rid')!);
+      const isS = sel.has(id);
+      $(this).toggleClass('selected', isS);
+      $(this).find('[data-check-row]').prop('checked', isS);
+    });
+  }
+
+  effect(() => {
+    selectedIds.value; // track
+    _applySelectionClasses();
+  });
+
+  // Effect 4: Dirty visual state — toggles CSS classes without re-rendering
+  function _applyDirtyClasses() {
+    const dirty = dirtyData.peek();
+    _$el.find('tbody td[data-row]').each(function () {
+      const rid = _parseId($(this).attr('data-row')!);
+      const col = $(this).attr('data-col')!;
+      const d = dirty.get(rid);
+      const isDirty = !!d && col in d;
+      $(this).toggleClass('dirty', isDirty);
+      // Update cell text if dirty
+      if (isDirty) {
+        $(this).text(d![col] ?? '');
+      }
+    });
+  }
+
+  effect(() => {
+    dirtyData.value; // track
+    _applyDirtyClasses();
+  });
+
+  // ── Inline editing ──
+
+  effect(() => {
+    const rid = editingRowId.value;
+    const ck = editingColKey.value;
+    // Remove any existing editor
+    _$el.find('td.editing').each(function () {
+      $(this).removeClass('editing').find('.dt-ce').remove();
+      // Restore text
+      const r = _parseId($(this).attr('data-row')!);
+      const c = $(this).attr('data-col')!;
+      $(this).text(getValue(data.value.find(row => row.id === r)!, c));
+    });
+
+    if (rid == null || !ck) return;
+
+    const $td = _$el.find(`td[data-row="${rid}"][data-col="${ck}"]`);
+    if (!$td.length) return;
+
+    const col = columns.value.find(c => c.key === ck);
+    if (!col?.editable) return;
+
+    const currentVal = getValue(data.value.find(r => r.id === rid)!, ck);
+    $td.addClass('editing').text('');
+
+    if (col.editorType === 'select' && col.options?.length) {
+      const opts = col.options.map(o => {
+        const val = typeof o === 'string' ? o : o.value;
+        const label = typeof o === 'string' ? o : o.label;
+        const sel = String(val) === String(currentVal) ? ' selected' : '';
+        return `<option value="${val}"${sel}>${label}</option>`;
+      }).join('');
+      $td.html(`<select class="dt-ce">${opts}</select>`);
+    } else {
+      const type = col.editorType === 'number' ? 'number' : 'text';
+      $td.html(`<input class="dt-ce" type="${type}" value="${currentVal ?? ''}" />`);
+    }
+
+    const $ed = $td.find('.dt-ce');
+    $ed.trigger('focus');
+    if ($ed.is('input')) ($ed[0] as HTMLInputElement).select();
+  });
+
+  // ── Delegated events (survive re-renders) ──
+
+  // Sort
+  _$el.on('click', 'th.sortable', function () {
     const key = $(this).attr('data-col');
     if (key) setSort(key);
   });
 
+  // Select all
   _$el.on('change', '[data-check-all]', function () {
     selectAll((this as HTMLInputElement).checked);
   });
 
+  // Select row via checkbox
   _$el.on('change', '[data-check-row]', function (e) {
     e.stopPropagation();
     const id = $(this).attr('data-check-row');
     if (id) toggleSelect(_parseId(id));
   });
 
-  _$el.on('click', 'tr[data-rid]', function (e) {
-    const $t = $(e.target as HTMLElement);
-    if ($t.is('input,select,.dt-ce') || $t.closest('td.editing').length) return;
+  // Select row via row click (but not on checkbox or editable cell)
+  _$el.on('click', 'tbody tr[data-rid]', function (e) {
+    const $target = $(e.target as HTMLElement);
+    // Don't select when clicking checkbox, editor, or editable cell
+    if ($target.is('input,select,.dt-ce') || $target.closest('td.editing').length) return;
     const id = $(this).attr('data-rid');
     if (id) toggleSelect(_parseId(id));
   });
 
-  _$el.on('dblclick', 'td.editable, [data-col].editable', function (e) {
+  // Double-click to edit
+  _$el.on('dblclick', 'td.editable', function (e) {
     e.stopPropagation();
-    const rid = $(this).attr('data-row') || $(this).closest('tr').attr('data-rid');
+    const rid = $(this).attr('data-row');
     const col = $(this).attr('data-col');
     if (rid && col) startEdit(_parseId(rid), col);
   });
 
+  // Editor commit/cancel
   _$el.on('keydown', '.dt-ce', function (e) {
     const key = (e as any).key;
     if (key === 'Enter' || key === 'Tab') {
@@ -288,61 +419,116 @@ jqc.scope('datatable', (_$el, _$refs, initial) => {
       const rid = _parseId($td.attr('data-row')!);
       const ck = $td.attr('data-col')!;
       const col = columns.peek().find(c => c.key === ck);
-      commitEdit(rid, ck, col?.editorType === 'number' ? Number($(this).val()) : $(this).val());
-    } else if (key === 'Escape') { cancelEdit(); }
+      const val = col?.editorType === 'number' ? Number($(this).val()) : $(this).val();
+      commitEdit(rid, ck, val);
+    } else if (key === 'Escape') {
+      cancelEdit();
+    }
   });
 
   _$el.on('change', 'select.dt-ce', function () {
     const $td = $(this).closest('td');
-    commitEdit(_parseId($td.attr('data-row')!), $td.attr('data-col')!, $(this).val());
+    const rid = _parseId($td.attr('data-row')!);
+    const ck = $td.attr('data-col')!;
+    commitEdit(rid, ck, $(this).val());
   });
 
+  // ── Batch panel fields (rendered imperatively) ──
+
+  effect(() => {
+    const isOpen = batchOpen.value;
+    const $fields = _$el.find('[data-ref="batch-fields"]');
+    if (!$fields.length || !isOpen) return;
+
+    const ec = editableColumns.value;
+    const fieldsHtml = ec.map(c => {
+      const mixed = isBatchMixed(c.key);
+      const commonVal = getBatchCommonValue(c.key);
+      const mixedBadge = mixed ? '<span class="dt-bp-field-mixed">Mixed values</span>' : `<span class="dt-bp-field-same">${commonVal}</span>`;
+
+      let input: string;
+      if (c.editorType === 'select' && c.options?.length) {
+        const opts = c.options.map(o => {
+          const val = typeof o === 'string' ? o : (o as any).value;
+          const label = typeof o === 'string' ? o : (o as any).label;
+          return `<option value="${val}">${label}</option>`;
+        }).join('');
+        input = `<select class="dt-bp-input" data-batch-key="${c.key}"><option value="">— No change —</option>${opts}</select>`;
+      } else {
+        const type = c.editorType === 'number' ? 'number' : 'text';
+        input = `<input class="dt-bp-input" type="${type}" placeholder="${mixed ? '(mixed)' : commonVal}" data-batch-key="${c.key}" />`;
+      }
+
+      return `<div class="dt-bp-field"><div class="dt-bp-field-head"><span class="dt-bp-field-label">${c.label}</span>${mixedBadge}</div>${input}</div>`;
+    }).join('');
+
+    $fields.html(fieldsHtml);
+  });
+
+  // Batch field input handlers
   _$el.on('input change', '[data-batch-key]', function () {
     const key = $(this).attr('data-batch-key')!;
     const val = $(this).val();
     if (val === '' || val === null) {
-      const c = { ...batchChanges.peek() }; delete c[key]; batchChanges.value = c;
-    } else { setBatchChange(key, val); }
+      // Remove change
+      const c = { ...batchChanges.peek() };
+      delete c[key];
+      batchChanges.value = c;
+    } else {
+      setBatchChange(key, val);
+    }
+    $(this).toggleClass('changed', val !== '' && val !== null);
   });
 
-  // ── Column resize (rAF-based, signal commit on mouseup) ──
+  // ── Column resize ──
+
+  // ── Column resize (direct DOM during drag, signal commit on mouseup) ──
 
   let _resizing: { key: string; startX: number; startW: number; currentW: number } | null = null;
   let _resizeRaf = 0;
 
-  function startResize(key: string, e: any) {
-    if (e?.preventDefault) e.preventDefault();
-    if (e?.stopPropagation) e.stopPropagation();
-    const clientX = e?.clientX ?? e?.originalEvent?.clientX ?? 0;
-    const $th = _$el.find(`[data-col="${key}"]`);
-    const startW = $th.outerWidth() || 100;
-    _resizing = { key, startX: clientX, startW, currentW: startW };
-    $(document).on('mousemove.dt-resize', _onResizeMove as any);
-    $(document).on('mouseup.dt-resize', _onResizeEnd as any);
+  _$el.on('mousedown', '.dt-rh', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const key = $(this).attr('data-resize')!;
+    const $th = $(this).closest('th');
+    const startW = $th.outerWidth()!;
+    _resizing = { key, startX: (e as any).clientX, startW, currentW: startW };
+    $(document).on('mousemove.dt-resize', onResizeMove);
+    $(document).on('mouseup.dt-resize', onResizeEnd);
+    $(this).addClass('active');
     _$el.css('user-select', 'none');
-  }
+  });
 
-  function _onResizeMove(e: any) {
+  function onResizeMove(e: JQuery.Event) {
     if (!_resizing) return;
-    _resizing.currentW = Math.max(50, _resizing.startW + (e.clientX - _resizing.startX));
+    const diff = (e as any).clientX - _resizing.startX;
+    _resizing.currentW = Math.max(50, _resizing.startW + diff);
+
+    // Update CSS variable directly (no signal, no effects, no re-render)
     if (!_resizeRaf) {
       _resizeRaf = requestAnimationFrame(() => {
         _resizeRaf = 0;
         if (!_resizing) return;
-        const vc = visibleColumns.peek();
-        const cols = vc.map(c =>
-          c.key === _resizing!.key ? `${_resizing!.currentW}px` : (c.width ? `${c.width}px` : 'minmax(100px, 1fr)')
-        );
+        const vc = visibleColumns.peek(); // peek — no tracking
+        const cols = vc.map(c => {
+          if (c.key === _resizing!.key) return `${_resizing!.currentW}px`;
+          return c.width ? `${c.width}px` : 'minmax(100px, 1fr)';
+        });
         _$el[0]?.style.setProperty('--dt-grid', `44px ${cols.join(' ')} 1fr`);
       });
     }
   }
 
-  function _onResizeEnd() {
+  function onResizeEnd() {
     if (_resizing) {
+      // Commit final width to signal (triggers one re-render)
+      const key = _resizing.key;
+      const w = _resizing.currentW;
       columns.value = columns.value.map(c =>
-        c.key === _resizing!.key ? { ...c, width: _resizing!.currentW } : c
+        c.key === key ? { ...c, width: w } : c
       );
+      _$el.find(`.dt-rh[data-resize="${key}"]`).removeClass('active');
       _resizing = null;
     }
     _$el.css('user-select', '');
@@ -646,7 +832,6 @@ jqc.scope('datatable', (_$el, _$refs, initial) => {
     applyBatch,
     isBatchMixed,
     getBatchCommonValue,
-    startResize,
 
     // Convenience for expressions
     nextPage() { setPage(page.value + 1); },
@@ -692,46 +877,18 @@ jqc.template('datatable', html`
     </button>
   </div>
 
-  <!-- Table — element-level data-for (no <template> inside <tr>) -->
+  <!-- Table — header + body rendered imperatively (HTML forbids <template> in <tr>) -->
   <div class="dt-tw">
     <table>
-      <thead data-slot="thead">
-        <tr>
-          <th class="dt-cc"><input type="checkbox" data-on:change="selectAll($event.target.checked)" /></th>
-          <th data-for="col in visibleColumns" data-key="col.key"
-              data-attr:data-col="col.key"
-              data-on:click="col.sortable !== false ? setSort(col.key) : null"
-              data-class:sortable="col.sortable !== false"
-              data-class:sorted="sortKey === col.key">
-            <span data-text="col.label"></span>
-            <div class="dt-rh" data-on:mousedown="startResize(col.key, $event)"></div>
-          </th>
-        </tr>
-      </thead>
-      <tbody data-slot="tbody">
-        <tr data-for="row in rows" data-key="row.id"
-            data-attr:data-rid="row.id"
-            data-class:selected="isSelected(row.id)"
-            data-on:click="toggleSelect(row.id)">
-          <td class="dt-cc">
-            <input type="checkbox" data-attr:checked="isSelected(row.id)"
-                   data-on:click.stop="toggleSelect(row.id)" />
-          </td>
-          <td data-for="col in visibleColumns" data-key="col.key"
-              data-text="getValue(row, col.key)"
-              data-attr:data-row="row.id"
-              data-attr:data-col="col.key"
-              data-class:editable="col.editable"
-              data-class:dirty="isDirty(row.id, col.key)"
-              data-on:dblclick="col.editable ? startEdit(row.id, col.key) : null">
-          </td>
-        </tr>
-      </tbody>
+      <thead data-slot="thead"><tr data-ref="thead"></tr></thead>
+      <tbody data-slot="tbody" data-ref="tbody"></tbody>
     </table>
   </div>
 
-  <!-- Empty state -->
-  <div class="dt-empty" data-show="rows.length === 0 && !loading">No data</div>
+  <!-- Loading overlay -->
+  <template data-if="loading">
+    <div data-slot="loading" class="dt-empty">Loading...</div>
+  </template>
 
   <!-- Pagination -->
   <div data-slot="footer" class="dt-footer">
@@ -769,14 +926,7 @@ jqc.template('datatable', html`
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
-    <div class="dt-bp-body">
-      <div data-for="col in editableColumns" data-key="col.key" class="dt-bp-field">
-        <label class="dt-bp-field-label" data-text="col.label"></label>
-        <input class="dt-bp-input" type="text"
-               data-attr:placeholder="col.label"
-               data-attr:data-batch-key="col.key" />
-      </div>
-    </div>
+    <div class="dt-bp-body" data-ref="batch-fields"></div>
     <div class="dt-bp-foot">
       <span class="dt-bp-foot-info" data-text="batchChangeCount + ' fields changed'"></span>
       <div class="dt-bp-foot-actions">

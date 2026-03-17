@@ -192,13 +192,25 @@ function _validateNode(node: acorn.AnyNode): boolean {
 
     case 'MemberExpression': {
       const mem = node as any;
-      // BLOCK computed property access: obj[expr] — this is how attackers bypass
-      // property name checks via runtime string building: obj['const'+'ructor']
       if (mem.computed) {
-        // Allow ONLY numeric literal indexes: arr[0], arr[42]
+        // Allow numeric literal: arr[0]
         if (mem.property.type === 'Literal' && typeof mem.property.value === 'number') {
           return _validateNode(mem.object);
         }
+        // Allow string literal (but block dangerous property names): obj['name']
+        if (mem.property.type === 'Literal' && typeof mem.property.value === 'string') {
+          if (_dangerousProps.has(mem.property.value)) return false;
+          return _validateNode(mem.object);
+        }
+        // Allow simple identifiers: obj[key], row[col.key]
+        if (mem.property.type === 'Identifier' && !_dangerousGlobals.has(mem.property.name)) {
+          return _validateNode(mem.object);
+        }
+        // Allow member expressions as key: row[col.key]
+        if (mem.property.type === 'MemberExpression') {
+          return _validateNode(mem.object) && _validateNode(mem.property);
+        }
+        // Block everything else (string concat, function calls, etc.)
         return false;
       }
       // Static property access: block dangerous names
@@ -345,7 +357,11 @@ function evaluateStatement(scope: Scope, expr: string, proxy?: any, event?: JQue
     }
     _exprCache.set(key, fn);
   }
-  fn(proxy ?? createScopeProxy(scope), event, el);
+  try {
+    fn(proxy ?? createScopeProxy(scope), event, el);
+  } catch (e) {
+    console.error(`[JQC] Statement error: "${expr}"`, e);
+  }
 }
 
 const _proxyCache = new WeakMap<Scope, any>();
@@ -508,7 +524,9 @@ function _buildProxy(scope: Scope, extras?: Record<string, any>): any {
     },
     has(_target, prop) {
       // Trap ALL property lookups inside with() — forces them through get()
+      // EXCEPT $event and $el which are function parameters in evaluateStatement
       if (typeof prop === 'symbol') return false;
+      if (prop === '$event' || prop === '$el') return false;
       return true;
     },
   });
@@ -1129,13 +1147,28 @@ function parseDirectives($el: JQuery): DirectiveBinding[] {
     // Skip data-scope — handled separately
     if (afterPrefix === 'scope') continue;
 
-    // e.g. "class:active", "on:click.prevent", "text", "show"
+    // e.g. "class:active", "on:click.prevent", "text", "show", "val.debounce.300"
     const colonIdx = afterPrefix.indexOf(':');
-    const name = colonIdx >= 0 ? afterPrefix.slice(0, colonIdx) : afterPrefix;
+    let name: string;
+    let arg: string | null;
+
+    if (colonIdx >= 0) {
+      // Has colon: data-on:click.prevent, data-class:active
+      name = afterPrefix.slice(0, colonIdx);
+      arg = afterPrefix.slice(colonIdx + 1);
+    } else {
+      // No colon: check for dot-modifiers (data-val.lazy, data-val.debounce.300)
+      const dotIdx = afterPrefix.indexOf('.');
+      if (dotIdx >= 0 && DIRECTIVE_NAMES.has(afterPrefix.slice(0, dotIdx))) {
+        name = afterPrefix.slice(0, dotIdx);
+        arg = afterPrefix.slice(dotIdx + 1);
+      } else {
+        name = afterPrefix;
+        arg = null;
+      }
+    }
 
     if (!DIRECTIVE_NAMES.has(name)) continue;
-
-    const arg = colonIdx >= 0 ? afterPrefix.slice(colonIdx + 1) : null;
 
     bindings.push({
       attr: attr.name,
@@ -1388,7 +1421,10 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   ).length > 0;
 
   if (defaultTpl && !hasContent) {
-    const $tpl = $('<div>').html(defaultTpl);
+    // Use <template> for parsing — avoids browser table restructuring
+    const tplEl = document.createElement('template');
+    tplEl.innerHTML = defaultTpl;
+    const $tpl = $(tplEl.content);
 
     // Replace data-slot markers with user overrides
     userSlots.forEach((userTpl, slotName) => {

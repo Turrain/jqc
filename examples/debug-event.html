@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head><title>Debug auto-render</title>
+<style>[data-cloak]{display:none!important}</style>
+</head>
+<body>
+
+<h2>Test 1: attach() with data-val (works)</h2>
+<div id="t1">
+  <input type="text" data-val="name" placeholder="type" />
+  <span data-text="name">?</span>
+</div>
+
+<h2>Test 2: auto-render scope with template</h2>
+<div data-scope="test-auto" data-cloak></div>
+
+<h2>Test 3: manual scope (no auto-render)</h2>
+<div data-scope="test-manual" data-cloak>
+  <input type="text" data-val="query" placeholder="search" />
+  <span data-text="query">?</span>
+  <button data-on:click="inc()">+</button>
+  <span data-text="count">0</span>
+</div>
+
+<script type="module">
+import $ from 'jquery';
+window.$ = $; window.jQuery = $;
+import { attach, boot, signal, jqc } from '../src/index';
+import { html } from '../src/template';
+
+// Test 1: direct attach
+attach('#t1', () => ({ name: signal('') }));
+
+// Test 2: auto-render scope
+jqc.scope('test-auto', () => {
+  const val = signal('hello');
+  const count = signal(0);
+  return {
+    val, count,
+    inc() { count.update(n => n + 1); },
+  };
+});
+
+jqc.template('test-auto', html`
+  <div>
+    <input type="text" data-val="val" placeholder="type here" />
+    <span data-text="val">?</span>
+    <button data-on:click="inc()">+</button>
+    <span data-text="count">0</span>
+  </div>
+`);
+
+// Test 3: manual scope (HTML in page)
+jqc.scope('test-manual', () => {
+  const query = signal('');
+  const count = signal(0);
+  return {
+    query, count,
+    inc() { count.update(n => n + 1); },
+  };
+});
+
+$(() => boot());
+</script>
+</body>
+</html>
