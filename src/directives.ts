@@ -884,10 +884,6 @@ const directives: Record<string, DirectiveProcessor> = {
 
   for($el, { expression }, scope, disposeList) {
     const el = $el[0];
-    if (!el || !(el instanceof HTMLTemplateElement)) {
-      console.warn(`[JQC] data-for must be on a <template> element`);
-      return;
-    }
 
     // Parse "item in items" or "(item, index) in items"
     const forMatch = expression.match(/^\(?(\w+)(?:\s*,\s*(\w+))?\)?\s+in\s+(.+)$/);
@@ -905,7 +901,27 @@ const directives: Record<string, DirectiveProcessor> = {
     }
     const keyExpr = $el.attr('data-key') || null;
 
-    const template = el;
+    // Two modes:
+    //   1. <template data-for="..."> — clones template content (original behavior)
+    //   2. <tr data-for="..."> — clones the element itself (new: works inside <table>)
+    const isTemplate = el instanceof HTMLTemplateElement;
+
+    // Create a cloning function based on mode
+    let cloneItem: () => JQuery;
+    if (isTemplate) {
+      const template = el as HTMLTemplateElement;
+      cloneItem = () => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        return $(fragment.children as unknown as HTMLElement[]);
+      };
+    } else {
+      // Clone the element itself — strip data-for/data-key to prevent re-processing
+      const tpl = el.cloneNode(true) as HTMLElement;
+      tpl.removeAttribute('data-for');
+      tpl.removeAttribute('data-key');
+      cloneItem = () => $(tpl.cloneNode(true) as HTMLElement);
+    }
+
     const $placeholder = $(document.createComment(`jqc-for: ${expression}`));
     $el.before($placeholder);
     $el.remove();
@@ -936,12 +952,10 @@ const directives: Record<string, DirectiveProcessor> = {
           const existingIdx = oldKeyMap.get(k);
 
           if (existingIdx !== undefined && newKeySet.has(k)) {
-            // Reuse existing element
             const existing = tracked[existingIdx];
             for (const d of existing.disposers) d();
             existing.disposers = [];
 
-            // Create child scope with loop variables
             const childScope: Scope = { ...scope, [itemVar]: items[i] };
             if (indexVar) childScope[indexVar] = i;
             existing.$el.each(function () {
@@ -949,9 +963,7 @@ const directives: Record<string, DirectiveProcessor> = {
             });
             newTracked.push({ key: k, $el: existing.$el, disposers: existing.disposers });
           } else {
-            // Create new item
-            const fragment = template.content.cloneNode(true) as DocumentFragment;
-            const $item = $(fragment.children as unknown as HTMLElement[]);
+            const $item = cloneItem();
             const childScope: Scope = { ...scope, [itemVar]: items[i] };
             if (indexVar) childScope[indexVar] = i;
             const disposers: Array<() => void> = [];
@@ -1034,21 +1046,61 @@ const directives: Record<string, DirectiveProcessor> = {
 
 function processElRecursive($el: JQuery, scope: Scope, disposeList: Array<() => void>): void {
   const bindings = parseDirectives($el);
+
+  // If this element has data-for, ONLY process the for directive.
+  // Other directives (data-text, data-class, etc.) will be processed
+  // on the cloned copies inside the for directive with the correct child scope.
+  const hasFor = $el[0]?.hasAttribute('data-for');
+  if (hasFor) {
+    for (const binding of bindings) {
+      if (binding.name === 'for') {
+        const processor = directives[binding.name];
+        if (processor) processor($el, binding, scope, disposeList);
+      }
+    }
+    return; // children handled by the for directive
+  }
+
   for (const binding of bindings) {
     const processor = directives[binding.name];
     if (processor) {
       processor($el, binding, scope, disposeList);
     }
   }
-  const ignoreEls = $el.find('[data-ignore]').toArray();
+
+  // Collect elements to skip (data-ignore + their children)
+  const skipEls: HTMLElement[] = [];
+  $el.find('[data-ignore]').each((_, el) => skipEls.push(el));
+
+  // Also track data-for elements — their children must be skipped
+  // because the for directive handles them with a child scope
+  const forEls: HTMLElement[] = [];
+
   $el.find('*').each(function () {
-    if (ignoreEls.some(ig => ig === this || ig.contains(this))) return;
-    const childBindings = parseDirectives($(this));
+    // Skip ignored subtrees
+    if (skipEls.some(sk => sk === this || sk.contains(this))) return;
+    // Skip children of data-for elements (already processed by for directive)
+    if (forEls.some(fe => fe.contains(this))) return;
+
+    const childEl = this as HTMLElement;
+
+    // Element has data-for: process ONLY the for directive, track for child skipping
+    if (childEl.hasAttribute('data-for')) {
+      forEls.push(childEl);
+      const childBindings = parseDirectives($(childEl));
+      for (const binding of childBindings) {
+        if (binding.name === 'for') {
+          const processor = directives[binding.name];
+          if (processor) processor($(childEl), binding, scope, disposeList);
+        }
+      }
+      return;
+    }
+
+    const childBindings = parseDirectives($(childEl));
     for (const binding of childBindings) {
       const processor = directives[binding.name];
-      if (processor) {
-        processor($(this), binding, scope, disposeList);
-      }
+      if (processor) processor($(childEl), binding, scope, disposeList);
     }
   });
 }
@@ -1421,7 +1473,20 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   // Process all directives within this scope
   const cleanups: (() => void)[] = [];
   const processEl = ($child: JQuery) => {
+    const childEl = $child[0] as HTMLElement;
     const bindings = parseDirectives($child);
+
+    // Element-level data-for: only process the for directive
+    if (childEl?.hasAttribute('data-for')) {
+      for (const binding of bindings) {
+        if (binding.name === 'for') {
+          const processor = directives[binding.name];
+          if (processor) processor($child, binding, scope, cleanups);
+        }
+      }
+      return;
+    }
+
     for (const binding of bindings) {
       const processor = directives[binding.name];
       if (processor) {
@@ -1431,14 +1496,23 @@ function processScope($el: JQuery, scopeExpr: string): AttachInstance {
   };
 
   processEl($el);
-  // Collect skip roots (data-ignore + nested data-scope) once
+
   const skipEls: HTMLElement[] = [];
   $el.find('[data-ignore], [data-scope]').each((_, skipEl) => {
     if (skipEl !== el) skipEls.push(skipEl);
   });
+  const forEls: HTMLElement[] = [];
+
   $el.find('*').each(function () {
     if (skipEls.some(sk => sk === this || sk.contains(this))) return;
-    processEl($(this));
+    if (forEls.some(fe => fe.contains(this))) return;
+
+    const childEl = this as HTMLElement;
+    if (childEl.hasAttribute('data-for') && !(childEl instanceof HTMLTemplateElement)) {
+      forEls.push(childEl);
+    }
+
+    processEl($(childEl));
   });
 
   el.setAttribute('data-jqc-attached', 'true');

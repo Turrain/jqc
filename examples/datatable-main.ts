@@ -2,7 +2,7 @@ import $ from 'jquery';
 (window as any).$ = $;
 (window as any).jQuery = $;
 
-import '../dataTable/jqc-datatable';
+import '../components/datatable';
 import { boot } from '../src/index';
 
 // Generate sample data

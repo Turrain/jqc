@@ -287,6 +287,7 @@ export class Computed<T> extends Signal<T> {
 // ─────────────────────────────────────────────
 
 const _FLAG_COMPUTED = 1;
+const _FLAG_FIXED_DEPS = 4; // deps are fixed — skip re-tracking on run
 
 export class ReactiveEffect {
   private _fn: () => void | (() => void);
@@ -337,13 +338,23 @@ export class ReactiveEffect {
       return;
     }
 
+    // Fixed-deps fast path: skip all tracking machinery, just run
+    if (this._flags & _FLAG_FIXED_DEPS) {
+      this._running = true;
+      if (this._cleanupFn) { this._cleanupFn(); this._cleanupFn = null; }
+      const result = this._fn();
+      if (typeof result === 'function') this._cleanupFn = result;
+      this._running = false;
+      return;
+    }
+
     this._running = true;
     this.cleanup();
 
     const prev = _activeEffect;
     _activeEffect = this;
     this._epoch++;
-    this._trackCursor = this._depsHead; // reset cursor for sequential O(1) tracking
+    this._trackCursor = this._depsHead;
 
     try {
       const result = this._fn();
@@ -449,6 +460,46 @@ export function untracked<T>(fn: () => T): T {
   try { return fn(); }
   finally { _activeEffect = prev; }
 }
+
+/**
+ * @internal Fast untracked call — no try/finally (V8 can inline).
+ */
+export function _runUntracked<T>(fn: () => T): T {
+  const prev = _activeEffect;
+  _activeEffect = null;
+  const result = fn();
+  _activeEffect = prev;
+  return result;
+}
+
+/**
+ * @internal Create an effect with fixed deps — subscribes once, never re-tracks.
+ * run() skips epoch/cursor/cleanStale — just calls fn directly.
+ * Used by useEffect for maximum performance.
+ */
+export function _fixedEffect(
+  deps: Signal<any>[],
+  fn: () => void | (() => void),
+): () => void {
+  const eff = new ReactiveEffect(fn);
+
+  // Subscribe to deps once via a normal tracked run
+  const prev = _activeEffect;
+  _activeEffect = eff;
+  eff._epoch++;
+  for (let i = 0; i < deps.length; i++) deps[i].value;
+  _activeEffect = prev;
+
+  // Lock deps — future run() calls skip tracking
+  eff._flags |= _FLAG_FIXED_DEPS;
+
+  // Run the callback for the first time (untracked — deps already set)
+  const result = _runUntracked(fn);
+  if (typeof result === 'function') (eff as any)._cleanupFn = result;
+
+  return () => eff.dispose();
+}
+
 
 // ─────────────────────────────────────────────
 // nextTick / watch

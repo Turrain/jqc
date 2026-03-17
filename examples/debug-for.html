@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head><title>Debug data-for on elements</title>
+<style>[data-cloak]{display:none!important}</style>
+</head>
+<body>
+<h2>Test: data-for on th/tr/td</h2>
+
+<div data-scope="{ cols: [{key:'a',label:'Alpha'},{key:'b',label:'Beta'}], rows: [{id:1,a:'x',b:'y'},{id:2,a:'m',b:'n'}] }" data-cloak>
+  <table border="1">
+    <thead>
+      <tr>
+        <th data-for="col in cols" data-key="col.key" data-text="col.label"></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr data-for="row in rows" data-key="row.id">
+        <td data-for="col in cols" data-key="col.key" data-text="row[col.key]"></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>Search test</h3>
+  <input type="text" data-val="search" placeholder="type here" />
+  <span data-text="search"></span>
+</div>
+
+<script type="module">
+import $ from 'jquery';
+window.$ = $; window.jQuery = $;
+import { boot, signal } from '../src/index';
+$(() => boot());
+</script>
+</body>
+</html>

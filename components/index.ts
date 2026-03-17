@@ -16,3 +16,4 @@ import './column-settings';
 import './context-menu';
 import './batch-panel';
 import './inline-editor';
+import './datatable';

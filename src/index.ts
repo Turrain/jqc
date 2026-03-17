@@ -100,6 +100,7 @@ export {
 
 // ── Hooks ──
 export {
+  fixedEffect,
   useEffect,
   useLocalStorage,
   useDebounce,
@@ -117,4 +118,42 @@ export {
   usePrevious,
   useCounter,
 } from './hooks';
+
+// ── Types ──
+export type {
+  ReactiveValue,
+  ScopeProp,
+  TypedScope,
+  ScopeFactory,
+  SignalValue,
+  SignalValues,
+  Signalify,
+  DirectiveName,
+  EventModifier,
+  ValModifier,
+  EditorType,
+  ColumnDef,
+  RowData,
+  EffectDeps,
+  EffectCleanup,
+  Reducer,
+  UseReducerReturn,
+  StrictPropDef,
+  PropsDef,
+  SortDir,
+  Density,
+  RequireKeys,
+} from './types';
+
+// ── Dev helpers ──
+export {
+  isSignal,
+  isComputed,
+  assertSignal,
+  assertNotSignal,
+  validateScope,
+  validateColumns,
+  validatePropValue,
+  errors as devErrors,
+} from './dev';
 
