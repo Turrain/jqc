@@ -45,7 +45,7 @@
  * Knockout.js (data-bind), Vue (v-bind, v-on)
  */
 
-import { Signal, Computed, signal, effect, type ReactiveEffect } from './reactivity';
+import { Signal, Computed, signal, effect, batch, type ReactiveEffect } from './reactivity';
 import { type ComponentContext, _contextMap, _findContext } from './core';
 
 // ─────────────────────────────────────────────
@@ -1025,7 +1025,7 @@ const directives: Record<string, DirectiveProcessor> = {
 
     // Two modes:
     //   1. <template data-for="..."> — clones template content (original behavior)
-    //   2. <tr data-for="..."> — clones the element itself (new: works inside <table>)
+    //   2. <tr data-for="..."> — clones the element itself (works inside <table>)
     const isTemplate = el instanceof HTMLTemplateElement;
 
     // Create a cloning function based on mode
@@ -1048,62 +1048,140 @@ const directives: Record<string, DirectiveProcessor> = {
     $el.before($placeholder);
     $el.remove();
 
-    interface ForItem { key: any; $el: JQuery; disposers: Array<() => void> }
+    // ── Per-item signal-based tracking ──
+    // Each item gets signals for its value and index. Bindings are created once
+    // per item and auto-react to signal changes — never recreated.
+    interface ForItem {
+      key: any;
+      $el: JQuery;
+      disposers: Array<() => void>;
+      itemSignal: Signal<any>;
+      indexSignal: Signal<number>;
+    }
     let tracked: ForItem[] = [];
     const proxy = createScopeProxy(scope);
+
+    /** Create a new ForItem: clone template, create signals, wire bindings once. */
+    function createItem(item: any, index: number, key: any): ForItem {
+      const $item = cloneItem();
+      const itemSignal = signal(item);
+      const indexSignal = signal(index);
+      const childScope: Scope = { ...scope, [itemVar]: itemSignal };
+      if (indexVar) childScope[indexVar] = indexSignal;
+      const disposers: Array<() => void> = [];
+      $item.each(function () {
+        processElRecursive($(this), childScope, disposers);
+      });
+      return { key, $el: $item, disposers, itemSignal, indexSignal };
+    }
+
+    /** Evaluate key for an item using a temporary plain scope (no signal tracking). */
+    function evalKey(item: any, index: number): any {
+      if (!keyExpr) return index;
+      const tmpScope: Record<string, any> = { ...scope, [itemVar]: item };
+      if (indexVar) tmpScope[indexVar] = index;
+      return evaluate(tmpScope, keyExpr);
+    }
 
     disposeList.push(
       effect(() => {
         const items: any[] = evaluate(scope, iterableExpr, proxy) ?? [];
-        const newTracked: ForItem[] = [];
-        const oldKeyMap = new Map(tracked.map((t, i) => [t.key, i]));
-        const newKeys = items.map((item, i) => keyExpr ? evaluate({ ...scope, [itemVar]: item, ...(indexVar ? { [indexVar]: i } : {}) }, keyExpr) : i);
-        const newKeySet = new Set(newKeys);
+        const newLen = items.length;
+        const oldLen = tracked.length;
 
-        // Remove old items not in new list
-        for (const old of tracked) {
-          if (!newKeySet.has(old.key)) {
-            for (const d of old.disposers) d();
-            old.$el.remove();
+        // Fast path: empty list
+        if (newLen === 0) {
+          for (const t of tracked) {
+            for (const d of t.disposers) d();
+            t.$el.remove();
           }
+          tracked = [];
+          return;
         }
 
-        // Build new tracked list
-        for (let i = 0; i < items.length; i++) {
-          const k = newKeys[i];
-          const existingIdx = oldKeyMap.get(k);
+        // Compute new keys
+        const newKeys = items.map((item, i) => evalKey(item, i));
 
-          if (existingIdx !== undefined && newKeySet.has(k)) {
-            const existing = tracked[existingIdx];
-            for (const d of existing.disposers) d();
-            existing.disposers = [];
+        // ── Head/tail reconciliation (Lit-style) ──
+        // Matches common mutations (append, prepend, remove, single insert)
+        // in O(prefix + suffix) before falling back to Map-based matching.
+        //
+        // Signal writes are batched to prevent nested _propagate calls from
+        // corrupting the shared _notifyBuf during the parent propagation pass.
 
-            const childScope: Scope = { ...scope, [itemVar]: items[i] };
-            if (indexVar) childScope[indexVar] = i;
-            existing.$el.each(function () {
-              processElRecursive($(this), childScope, existing.disposers);
-            });
-            newTracked.push({ key: k, $el: existing.$el, disposers: existing.disposers });
-          } else {
-            const $item = cloneItem();
-            const childScope: Scope = { ...scope, [itemVar]: items[i] };
-            if (indexVar) childScope[indexVar] = i;
-            const disposers: Array<() => void> = [];
-            $item.each(function () {
-              processElRecursive($(this), childScope, disposers);
-            });
-            newTracked.push({ key: k, $el: $item, disposers });
+        let oldHead = 0, oldTail = oldLen - 1;
+        let newHead = 0, newTail = newLen - 1;
+        const result: (ForItem | null)[] = new Array(newLen).fill(null);
+
+        batch(() => {
+          // Phase 1: Scan matching prefix (head-to-head)
+          while (oldHead <= oldTail && newHead <= newTail && tracked[oldHead].key === newKeys[newHead]) {
+            const entry = tracked[oldHead];
+            entry.itemSignal.value = items[newHead];
+            entry.indexSignal.value = newHead;
+            entry.key = newKeys[newHead];
+            result[newHead] = entry;
+            oldHead++;
+            newHead++;
           }
+
+          // Phase 2: Scan matching suffix (tail-to-tail)
+          while (oldHead <= oldTail && newHead <= newTail && tracked[oldTail].key === newKeys[newTail]) {
+            const entry = tracked[oldTail];
+            entry.itemSignal.value = items[newTail];
+            entry.indexSignal.value = newTail;
+            entry.key = newKeys[newTail];
+            result[newTail] = entry;
+            oldTail--;
+            newTail--;
+          }
+
+          // Phase 3: Map-based matching for the remaining middle section
+          if (oldHead <= oldTail || newHead <= newTail) {
+            // Build map of remaining old keys → ForItem
+            const oldKeyMap = new Map<any, ForItem>();
+            for (let i = oldHead; i <= oldTail; i++) {
+              oldKeyMap.set(tracked[i].key, tracked[i]);
+            }
+
+            // Match new items against old by key
+            for (let i = newHead; i <= newTail; i++) {
+              const k = newKeys[i];
+              const existing = oldKeyMap.get(k);
+              if (existing) {
+                existing.itemSignal.value = items[i];
+                existing.indexSignal.value = i;
+                existing.key = k;
+                result[i] = existing;
+                oldKeyMap.delete(k);
+              } else {
+                // New item — clone, create signals, wire bindings
+                result[i] = createItem(items[i], i, k);
+              }
+            }
+
+            // Dispose unmatched old items
+            for (const orphan of oldKeyMap.values()) {
+              for (const d of orphan.disposers) d();
+              orphan.$el.remove();
+            }
+          }
+        }); // batch end — all item signal effects flush here
+
+        // ── DOM reorder — only move nodes that are out of position ──
+        let $lastEl: JQuery = $placeholder;
+        for (let i = 0; i < newLen; i++) {
+          const entry = result[i]!;
+          const firstNode = entry.$el[0];
+          const expectedAfter = $lastEl[0];
+          // Only move if not already in the right position
+          if (expectedAfter && firstNode && expectedAfter.nextSibling !== firstNode) {
+            $lastEl.after(entry.$el);
+          }
+          $lastEl = entry.$el.last() as any;
         }
 
-        // Reorder DOM
-        let $lastEl = $placeholder;
-        for (const t of newTracked) {
-          $lastEl.after(t.$el);
-          $lastEl = t.$el.last() as any;
-        }
-
-        tracked = newTracked;
+        tracked = result as ForItem[];
       }),
     );
 

@@ -20,8 +20,13 @@ type State = Signalify<{ count: number; name: string }>;
 
 ```ts
 import type { ScopeFactory, TypedScope } from 'jqc';
+import type { ScopeContext } from 'jqc';
 
+// 3-arg (backward compatible)
 const factory: ScopeFactory<MyScope, MyInitial> = ($el, $refs, initial) => ({ ... });
+
+// 4-arg (with ScopeContext)
+const factory2: ScopeFactory<MyScope, MyInitial> = ($el, $refs, initial, ctx) => ({ ... });
 ```
 
 ## Column Types

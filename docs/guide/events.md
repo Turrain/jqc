@@ -115,3 +115,29 @@ Modifiers chain naturally:
 <!-- Click outside, only on self -->
 <div data-on:click.outside="close()">
 ```
+
+## $dispatch — Child-to-Parent Events
+
+`$dispatch` dispatches a bubbling `CustomEvent` from the current scope element. Parent scopes catch it with `data-on:eventName`.
+
+### In HTML Expressions
+
+```html
+<div data-scope="parent" data-on:save="handleSave($event)">
+  <div data-scope="child">
+    <button data-on:click="$dispatch('save', { id: 123 })">Save</button>
+  </div>
+</div>
+```
+
+### In JavaScript
+
+```ts
+jqc.scope('child', ($el, $refs, initial, ctx) => ({
+  save(id) {
+    ctx.$dispatch('item-saved', { id });
+  },
+}));
+```
+
+`$dispatch` uses native `CustomEvent` with `bubbles: true` — no event bus, just the DOM. Access the detail in the parent via `$event.originalEvent.detail` (jQuery wraps the native event).

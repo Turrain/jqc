@@ -18,11 +18,15 @@ JQC provides three levels of abstraction. Start simple, add complexity only when
 
 ## Tier 2: Named Scope
 
-**One function.** Register a factory that returns reactive state.
+**One function.** Register a factory that returns reactive state. Optional `ctx` argument unlocks lifecycle, provide/inject, `$dispatch`, and `$parent`.
 
 ```ts
-jqc.scope('tabs', () => {
-  const active = signal(0);
+jqc.scope('tabs', ($el, $refs, initial, ctx) => {
+  const active = signal(initial?.active ?? 0);
+
+  ctx.onMount(() => console.log('tabs mounted'));
+  ctx.onDestroy(() => console.log('tabs destroyed'));
+
   return {
     active,
     select(index: number) { active.value = index; },
@@ -88,9 +92,24 @@ jqc.template('tabs', html`
 </div>
 ```
 
+### ScopeContext (4th argument)
+
+The optional `ctx` parameter gives Tier 2 scopes most of the power of Tier 3:
+
+| Method | Description |
+|---|---|
+| `ctx.onMount(fn)` | Run after directives are processed. Return a cleanup function. |
+| `ctx.onDestroy(fn)` | Run when the scope is destroyed. |
+| `ctx.provide(key, value)` | Provide a value to descendant scopes. |
+| `ctx.inject(key, fallback?)` | Inject a value from an ancestor scope. |
+| `ctx.$dispatch(name, detail?)` | Dispatch a bubbling CustomEvent. |
+| `ctx.$parent` | Access the nearest ancestor scope (live getter). |
+
+Existing 3-arg factories (`($el, $refs, initial) => ...`) continue to work — the 4th arg is optional.
+
 ## Tier 3: Full Component
 
-**Full power.** Lifecycle hooks, middleware, scoped CSS, props validation.
+**Full power.** Middleware, scoped CSS, props validation, delegated events.
 
 ```ts
 import { define, signal, css } from 'jqc';
@@ -131,5 +150,5 @@ Counter.mount($('#counter'));
 | Design system component | **Tier 3** (full define) | `define({ setup, styles, props })` |
 
 ::: tip Start Simple
-Most components only need Tier 2. Use Tier 3 only when you need lifecycle hooks, scoped CSS, or props validation.
+Most components only need Tier 2. With `ScopeContext`, Tier 2 now supports lifecycle hooks, provide/inject, and `$dispatch`. Use Tier 3 only when you need middleware, scoped CSS, or props validation.
 :::

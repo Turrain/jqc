@@ -5,8 +5,10 @@
 Register a Tier 2 named scope.
 
 ```ts
-jqc.scope('name', ($el, $refs, initial) => ({ ... }));
+jqc.scope('name', ($el, $refs, initial, ctx) => ({ ... }));
 ```
+
+The 4th argument `ctx: ScopeContext` is optional — existing 3-arg factories continue to work.
 
 ## jqc.template(name, html)
 
@@ -60,6 +62,39 @@ const Counter = define({
 const instance = Counter.mount($('#el'));
 instance.setProps({ initial: 10 });
 instance.destroy();
+```
+
+## ScopeContext
+
+Available as the 4th argument in Tier 2 scope factories:
+
+| Method | Description |
+|---|---|
+| `ctx.onMount(fn)` | Run after directives processed. Return a cleanup fn. |
+| `ctx.onDestroy(fn)` | Run when the scope is destroyed |
+| `ctx.provide(key, value)` | Provide to descendant scopes |
+| `ctx.inject(key, fallback?)` | Inject from ancestor scope |
+| `ctx.$dispatch(name, detail?)` | Dispatch bubbling CustomEvent |
+| `ctx.$parent` | Nearest ancestor scope (live getter, or null) |
+
+```ts
+jqc.scope('child', ($el, $refs, initial, ctx) => {
+  ctx.onMount(() => {
+    console.log('mounted');
+    return () => console.log('cleanup');
+  });
+  ctx.provide('key', signal('value'));
+  const parentVal = ctx.inject('key', 'fallback');
+  return {
+    save() { ctx.$dispatch('saved', { id: 1 }); },
+  };
+});
+```
+
+`$dispatch` is also available in HTML expressions for all scopes (Tier 1 and 2):
+
+```html
+<button data-on:click="$dispatch('save', { id: 42 })">Save</button>
 ```
 
 ## ComponentContext

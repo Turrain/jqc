@@ -20,6 +20,7 @@ export default defineConfig({
           items: [
             { text: 'What is JQC?', link: '/guide/what-is-jqc' },
             { text: 'Why JQC?', link: '/guide/why-jqc' },
+            { text: 'jQuery → JQC Migration', link: '/guide/migration' },
             { text: 'Getting Started', link: '/guide/getting-started' },
             { text: 'Your First Component', link: '/guide/first-component' },
           ],

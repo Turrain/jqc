@@ -8,9 +8,9 @@
  *   <div data-scope="context-menu"></div>
  */
 
-import { signal } from '../src/reactivity';
-import { html } from '../src/template';
-import { jqc } from '../src/directives';
+import { signal } from "../src/reactivity";
+import { html } from "../src/template";
+import { jqc } from "../src/directives";
 
 export interface MenuItem {
   label: string;
@@ -20,7 +20,7 @@ export interface MenuItem {
   separator?: boolean;
 }
 
-jqc.scope('context-menu', () => {
+jqc.scope("context-menu", () => {
   const open = signal(false);
   const x = signal(0);
   const y = signal(0);
@@ -39,28 +39,33 @@ jqc.scope('context-menu', () => {
     open.value = false;
   }
 
-  // The actual action handling is done by the parent scope
-  // via data-on:click="handleMenuAction(item.action, context)"
-
   return { open, x, y, items, context, show, close };
 });
 
-jqc.template('context-menu', html`
-  <div class="jqc-ctx-menu" data-show="open"
-       data-css:left="x + 'px'" data-css:top="y + 'px'"
-       data-on:click.outside="close()">
-    <template data-for="item in items" data-key="item.label">
-      <template data-if="!item.hidden">
-        <template data-if="item.separator">
-          <hr class="jqc-ctx-sep" />
-        </template>
-        <template data-if="!item.separator">
-          <button class="jqc-ctx-item"
-                  data-on:click="close()"
-                  data-text="item.label">
-          </button>
+jqc.template(
+  "context-menu",
+  html`
+    <div
+      class="jqc-ctx-menu"
+      data-show="open"
+      data-css:left="x + 'px'"
+      data-css:top="y + 'px'"
+      data-on:click.outside="close()"
+    >
+      <template data-for="item in items" data-key="item.label">
+        <template data-if="!item.hidden">
+          <template data-if="item.separator">
+            <hr class="jqc-ctx-sep" />
+          </template>
+          <template data-if="!item.separator">
+            <button
+              class="jqc-ctx-item"
+              data-on:click="close()"
+              data-text="item.label"
+            ></button>
+          </template>
         </template>
       </template>
-    </template>
-  </div>
-`);
+    </div>
+  `,
+);

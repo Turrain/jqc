@@ -155,9 +155,35 @@ jqc.scope('results-panel', ($el) => {
 - You want WordPress/CMS-style extensibility
 :::
 
-## 4. Provide / Inject (Tier 3 Only)
+## 4. Provide / Inject
 
-For `define()` components with parent-child relationships via the DOM tree:
+Share values from parent to descendant scopes via DOM tree walk. Works in both Tier 2 (via `ScopeContext`) and Tier 3 (via `ComponentContext`).
+
+### Tier 2 (Named Scopes)
+
+```ts
+jqc.scope('app-shell', ($el, $refs, initial, ctx) => {
+  const theme = signal('light');
+  ctx.provide('theme', theme);
+  return { theme, toggle: () => theme.update(t => t === 'light' ? 'dark' : 'light') };
+});
+
+jqc.scope('sidebar', ($el, $refs, initial, ctx) => {
+  const theme = ctx.inject('theme', signal('light'));
+  return { theme };
+});
+```
+
+```html
+<div data-scope="app-shell">
+  <button data-on:click="toggle">Toggle Theme</button>
+  <div data-scope="sidebar">
+    <p data-text="`Theme: ${theme}`"></p>
+  </div>
+</div>
+```
+
+### Tier 3 (Full Components)
 
 ```ts
 const Parent = define({
@@ -165,7 +191,6 @@ const Parent = define({
   setup(ctx) {
     const theme = ctx.signal('light');
     ctx.provide('theme', theme);
-    return { theme };
   },
 });
 
@@ -180,19 +205,49 @@ const Child = define({
 });
 ```
 
+Tier 2 and Tier 3 share the same context map — a Tier 2 scope can inject from a Tier 3 ancestor, and vice versa.
+
+## 5. $dispatch (Child → Parent Events)
+
+Dispatch a bubbling `CustomEvent` from a child scope to its parent. The parent catches it with `data-on:eventName`. Available in both JS and HTML expressions.
+
+```ts
+jqc.scope('form-field', ($el, $refs, initial, ctx) => {
+  return {
+    validate() {
+      const isValid = /* ... */ true;
+      ctx.$dispatch('field-validated', { field: initial?.name, valid: isValid });
+    },
+  };
+});
+
+jqc.scope('form', () => {
+  return {
+    onFieldValidated(e: JQuery.Event) {
+      const { field, valid } = (e as any).originalEvent.detail;
+      console.log(`${field} is ${valid ? 'valid' : 'invalid'}`);
+    },
+  };
+});
+```
+
 ```html
-<div id="app">
-  <div id="sidebar"></div>
+<div data-scope="form" data-on:field-validated="onFieldValidated($event)">
+  <div data-scope="form-field" data-name="email">
+    <input data-on:blur="validate" />
+  </div>
 </div>
 ```
 
-```ts
-const parent = Parent.mount($('#app'));
-const child = Child.mount($('#sidebar'));
-// child reads theme from parent via DOM tree walk
+`$dispatch` is also available directly in HTML expressions — no JS needed:
+
+```html
+<button data-on:click="$dispatch('save', { id: 42 })">Save</button>
 ```
 
-## 5. jqc.init() for Parent → Child Data
+Uses native `CustomEvent` with `bubbles: true` — no event bus, just the DOM.
+
+## 6. jqc.init() for Parent → Child Data
 
 Pass data from a parent scope to a child element before boot:
 
@@ -217,7 +272,8 @@ jqc.scope('dashboard', ($el) => {
 | **Shared store** | Low | Any ↔ Any | Global state (auth, cart, theme) |
 | **Shared signal** | Medium | Any ↔ Any | Simple shared value between 2-3 scopes |
 | **DOM events** | None | Up / broadcast | Loose coupling, plugins, CMS |
-| **Provide/Inject** | Parent→Child | Down | Tier 3 component trees |
+| **Provide/Inject** | Parent→Child | Down | Nested scope trees (Tier 2 & 3) |
+| **$dispatch** | Child→Parent | Up | Child-to-parent events (Tier 2) |
 | **jqc.init()** | Parent→Child | Down | Passing data before mount |
 
 ::: tip Start with stores
